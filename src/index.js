@@ -3,7 +3,7 @@
 
 import { resolveAttribution } from './utm.js';
 import { postOrderMessage, updateOrderMessage, slackApi, prettyDate } from './slack.js';
-import { parseLandingUrl } from './utm.js';
+import { parseLandingUrl, normalizeChannel } from './utm.js';
 import { refreshDashboard, localYmd } from './dashboard.js';
 import { sendToSheet, syncSheet } from './sheets.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
@@ -97,6 +97,11 @@ export default {
           // Read-only: lists Shopify's recent orders and what the bell did with each (?hours=48).
           const hours = Number(url.searchParams.get('hours')) || 48;
           return new Response(await ordersCheck(env, hours));
+        }
+        if (url.pathname === '/admin/normalize') {
+          // One-time: applies the source/medium grouping to orders stored before it existed. Safe to re-run.
+          const r = await normalizeStoredOrders(env);
+          return new Response(`Regrouped ${r.orders} orders:${r.changes.map((c) => `\n  ${c}`).join('')}\nGoogle Sheet: ${r.sheet}`);
         }
         if (url.pathname === '/admin/sync-sheet') {
           // Copies every stored real order to the Google Sheet (skips ones already there)
@@ -281,6 +286,37 @@ async function ordersCheck(env, hours) {
   });
   const bySource = Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(', ') || 'none';
   return [`${orders.length} Shopify orders in the last ${hours} hours. By source_name: ${bySource}`, '', ...lines].join('\n');
+}
+
+// Rewrites stored source/medium to the normalizeChannel grouping, one UPDATE per distinct pair
+// (a handful of queries however many orders), then re-sends the changed rows to the sheet.
+async function normalizeStoredOrders(env) {
+  const { results: pairs } = await env.DB.prepare('SELECT source, medium, COUNT(*) AS n FROM orders GROUP BY source, medium').all();
+  const changes = [];
+  const changedRows = [];
+  for (const p of pairs) {
+    const [source, medium] = normalizeChannel(p.source, p.medium);
+    if (source === p.source && medium === p.medium) continue;
+    const { results } = await env.DB.prepare('SELECT * FROM orders WHERE source = ? AND medium = ?').bind(p.source, p.medium).all();
+    if (!results.length) continue; // e.g. a NULL source, which = can't match
+    await env.DB.prepare('UPDATE orders SET source = ?, medium = ? WHERE source = ? AND medium = ?')
+      .bind(source, medium, p.source, p.medium).run();
+    changes.push(`${p.source} / ${p.medium} → ${source} / ${medium} (${results.length})`);
+    changedRows.push(...results.map((r) => ({ ...r, source, medium })));
+  }
+  const orders = changedRows.length;
+  let sheet = 'nothing to update';
+  if (orders) {
+    const rows = changedRows;
+    try {
+      const r = await sendToSheet(rows, env, { update: true });
+      sheet = r.skipped || `updated ${r.updated ?? 0} rows`;
+    } catch (e) {
+      sheet = `FAILED: ${e.message}`;
+    }
+    await refreshDashboard(env);
+  }
+  return { orders, changes, sheet };
 }
 
 // Attribution that recheck treats as settled. journey_unavailable = Shopify never built the journey.

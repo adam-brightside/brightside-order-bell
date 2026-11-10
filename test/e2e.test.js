@@ -149,3 +149,20 @@ test('journey never ready → after 2 days the order leaves the recheck queue', 
   assert.equal(w.sheet.get('40').attribution, 'journey_unavailable');
   assert.match(await w.admin('/admin/recheck?days=7'), /Re-checked 0 orders/);
 });
+
+test('/admin/normalize regroups stored orders and updates the sheet', { skip }, async () => {
+  const w = await createWorld();
+  const insert = w.db.raw.prepare(`INSERT INTO orders (id, name, created_at, local_date, total_cents, items, source, medium, attribution_method, posted)
+    VALUES (?, ?, '2026-11-01T12:00:00Z', '2026-11-01', 4000, '[]', ?, ?, 'customer_journey', 1)`);
+  insert.run('50', '#50', 'facebook', 'paid');
+  insert.run('51', '#51', 'fb', 'SFL-TOF_ACQ_Testing-ABO');
+  insert.run('52', '#52', 'Klaviyo', 'email');
+  insert.run('53', '#53', 'meta', 'paid-social');
+  const report = await w.admin('/admin/normalize');
+  assert.match(report, /Regrouped 3 orders/);
+  assert.deepEqual(['50', '51', '52', '53'].map((id) => `${w.row(id).source} / ${w.row(id).medium}`),
+    ['meta / paid-social', 'meta / paid-social', 'klaviyo / email', 'meta / paid-social']);
+  assert.equal(w.sheet.get('51').source, 'meta');
+  assert.equal(w.sheet.size, 3, 'only changed rows are re-sent');
+  assert.match(await w.admin('/admin/normalize'), /Regrouped 0 orders/);
+});
