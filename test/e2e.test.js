@@ -137,3 +137,15 @@ test('orders-check reports what happened to each Shopify order', { skip }, async
   assert.match(report, /#31 .*source_name=shop_app\n {4}-> skipped/);
   assert.match(report, /#32 .*\n {4}-> MISSED/);
 });
+
+test('journey never ready → after 2 days the order leaves the recheck queue', { skip }, async () => {
+  const w = await createWorld();
+  await w.webhook(order(40, 50 * 60)); // 50 hours old, Shopify never built its journey
+  await w.tick();
+  const report = await w.admin('/admin/recheck?days=7');
+  assert.match(report, /All done/);
+  assert.equal(w.row(40).attribution_method, 'journey_unavailable');
+  assert.match(w.footer(w.slackPosts[0]), /attribution: journey_unavailable/);
+  assert.equal(w.sheet.get('40').attribution, 'journey_unavailable');
+  assert.match(await w.admin('/admin/recheck?days=7'), /Re-checked 0 orders/);
+});

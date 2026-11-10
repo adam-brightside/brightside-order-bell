@@ -283,6 +283,10 @@ async function ordersCheck(env, hours) {
   return [`${orders.length} Shopify orders in the last ${hours} hours. By source_name: ${bySource}`, '', ...lines].join('\n');
 }
 
+// Attribution that recheck treats as settled. journey_unavailable = Shopify never built the journey.
+const FINAL_METHODS = ['customer_journey', 'journey_no_visits', 'journey_unavailable'];
+const GIVE_UP_DAYS = 2; // inside the hourly job's 3-day window, so it settles these on its own
+
 // How long after posting the per-minute job keeps looking for Shopify's journey (the hourly job covers 3 days).
 const FOLLOWUP_HOURS = 3;
 
@@ -375,7 +379,7 @@ async function recheckOrders(env, { days = 60, limit = 15, all = false } = {}) {
   const since = new Date(Date.now() - days * 86400000).toISOString();
   const pending = all
     ? `1 = 1`
-    : `(attribution_method IS NULL OR attribution_method NOT IN ('customer_journey', 'journey_no_visits'))`;
+    : `(attribution_method IS NULL OR attribution_method NOT IN (${FINAL_METHODS.map((m) => `'${m}'`).join(', ')}))`;
   const { results } = await env.DB.prepare(
     `SELECT * FROM orders WHERE posted = 1 AND created_at >= ? AND ${pending} ORDER BY created_at DESC LIMIT ?`,
   ).bind(since, limit).all();
@@ -395,9 +399,17 @@ async function recheckOrders(env, { days = 60, limit = 15, all = false } = {}) {
       continue;
     }
     const { ready, visit } = journey;
+    if (!ready && Date.now() - Date.parse(o.created_at) > GIVE_UP_DAYS * 86400000) {
+      // Shopify never built this order's journey (e.g. no storefront visit): stop asking, keep landing_site data.
+      await env.DB.prepare(`UPDATE orders SET attribution_method = 'journey_unavailable' WHERE id = ?`).bind(o.id).run();
+      const row = { ...o, attribution_method: 'journey_unavailable' };
+      updated.push(row);
+      await editPost(env, o.slack_ts, row);
+      continue;
+    }
     if (!ready) { notReady++; continue; }
     // Posted before Shopify's journey was ready: its Slack footer still says so, even if the source didn't change.
-    const wasFallback = !['customer_journey', 'journey_no_visits'].includes(o.attribution_method);
+    const wasFallback = !FINAL_METHODS.includes(o.attribution_method);
     if (!visit) {
       await env.DB.prepare(`UPDATE orders SET attribution_method = 'journey_no_visits' WHERE id = ?`).bind(o.id).run();
       const row = { ...o, attribution_method: 'journey_no_visits' };
@@ -492,7 +504,7 @@ async function fixSlackPosts(env, { days = 60, all = false, offset = 0 } = {}) {
     const row = await env.DB.prepare('SELECT * FROM orders WHERE name = ?').bind(name).first();
     if (!row) { notFound.push(name); continue; }
     if (!all && row.slack_ts === ts && !stale) continue; // linked and up to date
-    if (stale && !['customer_journey', 'journey_no_visits'].includes(row.attribution_method)) continue; // still waiting on Shopify
+    if (stale && !FINAL_METHODS.includes(row.attribution_method)) continue; // still waiting on Shopify
     if (skipped < offset) { skipped++; continue; } // edited by an earlier ?all=1 run
     if (fixed.length >= 30) { remaining++; continue; } // stay under Cloudflare's per-run request limit
     await updateOrderMessage(ts, { ...row, items: JSON.parse(row.items || '[]') }, attrFromRow(row), env, editedNote(env));
