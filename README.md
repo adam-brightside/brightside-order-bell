@@ -103,3 +103,23 @@ Every real order is also appended to a Google Sheet (`Orders` tab, one row per o
 
 ## Held bell (waits for Shopify visit data)
 With Shopify credentials set, new orders are stored as pending and the bell posts once Shopify's customer journey is ready (checked every minute), or after `POST_MAX_WAIT_MINUTES` (default 10) with whatever data exists. The `posted` column is added to the database automatically.
+
+## Missed webhooks (catch-up)
+Every 5 minutes, and hourly over the last 48 hours, the Worker asks Shopify for recent orders and rings the bell for any online order the webhook never delivered. A late webhook can't double-ring: orders are stored once by ID.
+
+## Source grouping
+Sources and mediums are lowercased, and any non-organic Meta traffic (`facebook / paid`, `fb / <campaign>`, `ig / cpc`, …) is filed as `meta / paid-social` so the tallies add up. The raw tags stay in each order's Full URL.
+
+## Admin commands
+All are `POST` with header `x-admin-key: <ADMIN_KEY>`.
+
+| Path | What it does |
+|---|---|
+| `/admin/test` | Posts a `[TEST]` order (not counted) |
+| `/admin/refresh` | Rebuilds the canvas |
+| `/admin/shopify-check` | Checks the Shopify token and runs the journey lookup on the last 5 orders |
+| `/admin/orders-check?hours=48` | Lists Shopify's recent orders with their `source_name` and whether each was rung, held, skipped or missed |
+| `/admin/recheck?days=60` | Re-checks orders against Shopify's journey; run until "All done" |
+| `/admin/fix-slack?days=60` | Edits old Slack posts to match stored data (needs `channels:history`); `&all=1` re-edits every post, paging with `&offset=N` |
+| `/admin/normalize` | Applies the source grouping to orders stored before it existed; safe to re-run |
+| `/admin/sync-sheet` | Re-sends every stored order to the Google Sheet |
