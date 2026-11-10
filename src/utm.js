@@ -20,6 +20,19 @@ function classifyReferrer(host) {
   return [host, 'referral'];
 }
 
+// Ad links are tagged inconsistently (facebook/paid, fb/<campaign name>, meta/paid-social...). Group them so
+// the tallies add up: lowercase everything, and file any non-organic Meta traffic as meta / paid-social.
+// The raw tags stay in the full URL.
+const META_SOURCES = { facebook: 'facebook', fb: 'facebook', meta: 'meta', instagram: 'instagram', ig: 'instagram' };
+const UNPAID_MEDIUMS = new Set(['social', 'organic', 'referral', 'email', '(none)', '(not set)']);
+
+export function normalizeChannel(source, medium) {
+  const s = String(source || '').trim().toLowerCase();
+  const m = String(medium || '').trim().toLowerCase();
+  if (META_SOURCES[s]) return UNPAID_MEDIUMS.has(m) ? [META_SOURCES[s], m] : ['meta', 'paid-social'];
+  return [s, m];
+}
+
 // Shopify's order.landing_site is usually a relative path ("/pages/x?utm_source=...").
 // Turn it into a full URL on the storefront domain so it can be clicked and QA'd.
 export function buildFullUrl(landing, storefrontDomain) {
@@ -123,11 +136,12 @@ export function resolveAttribution({ landingSite, referringSite, journeyVisit, s
     }
   }
 
+  [source, medium] = normalizeChannel(source, medium || '(not set)');
   return {
     landingPage: parsed.landingPage,
     fullUrl,
     source,
-    medium: medium || '(not set)',
+    medium,
     campaign: utm.campaign || null,
     content: utm.content || null,
     term: utm.term || null, // = ad name

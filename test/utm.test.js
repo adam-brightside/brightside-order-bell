@@ -69,3 +69,26 @@ test('malformed journey landing page with UTMs does not throw', () => {
   });
   assert.deepEqual([a.source, a.medium, a.urlRebuilt], ['meta', 'paid-social', false]);
 });
+
+test('Meta paid traffic is grouped as meta / paid-social, whatever the tags say', async () => {
+  const { normalizeChannel } = await import('../src/utm.js');
+  for (const [s, m] of [['facebook', 'paid'], ['facebook', 'paidsocial'], ['Facebook', 'Paid-Social'], ['fb', 'SFL-TOF_ACQ_Testing-ABO'],
+    ['meta', 'paid-social'], ['ig', 'cpc'], ['instagram', 'paid']]) {
+    assert.deepEqual(normalizeChannel(s, m), ['meta', 'paid-social'], `${s} / ${m}`);
+  }
+});
+
+test('organic Meta and other sources keep their platform, lowercased', async () => {
+  const { normalizeChannel } = await import('../src/utm.js');
+  assert.deepEqual(normalizeChannel('fb', 'social'), ['facebook', 'social']);
+  assert.deepEqual(normalizeChannel('ig', 'social'), ['instagram', 'social']);
+  assert.deepEqual(normalizeChannel('Google', 'Ad'), ['google', 'ad']);
+  assert.deepEqual(normalizeChannel('Klaviyo', 'email'), ['klaviyo', 'email']);
+  assert.deepEqual(normalizeChannel('(direct)', '(none)'), ['(direct)', '(none)']);
+});
+
+test('resolveAttribution applies the grouping', () => {
+  const a = resolveAttribution({ landingSite: '/?utm_source=fb&utm_medium=SFL-TOF_ACQ_Scaling-CBO&utm_campaign=All_Winners', storefrontDomain: 'drinkbrightside.com' });
+  assert.deepEqual([a.source, a.medium, a.campaign], ['meta', 'paid-social', 'All_Winners']);
+  assert.match(a.fullUrl, /utm_source=fb&utm_medium=SFL-TOF_ACQ_Scaling-CBO/, 'raw tags kept in the URL');
+});
