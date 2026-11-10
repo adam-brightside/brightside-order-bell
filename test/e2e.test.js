@@ -97,3 +97,43 @@ test('late journey with no visits → post and sheet both say journey_no_visits'
   assert.equal(w.row(8).attribution_method, 'journey_no_visits');
   assert.equal(w.sheet.get('8').attribution, 'journey_no_visits');
 });
+
+test('missed webhook → the 5-minute catch-up rings the order once', { skip }, async () => {
+  const w = await createWorld();
+  w.shopifyOrders.push(order(20, 3)); // in Shopify, but the webhook never came
+  w.journeys.set('gid://shopify/Order/20', ready());
+  await w.tick('* * * * *', 1);
+  assert.equal(w.slackPosts.length, 0, 'catch-up only runs on multiples of 5 minutes');
+  await w.tick('* * * * *', 5);
+  assert.equal(w.slackPosts.length, 1);
+  assert.match(w.slackPosts[0].text, /#20/);
+  assert.equal(w.row(20).source, 'meta');
+  await w.tick('* * * * *', 10);
+  await w.webhook(order(20, 3)); // a late webhook delivery
+  assert.equal(w.slackPosts.length, 1, 'never rung twice');
+});
+
+test('catch-up leaves alone orders already rung, skipped sources and Shopify test orders', { skip }, async () => {
+  const w = await createWorld();
+  w.journeys.set('gid://shopify/Order/21', ready());
+  const received = order(21, 3);
+  await w.webhook(received);
+  w.shopifyOrders.push(received, order(22, 3, { source_name: 'subscription_contract' }), order(23, 3, { test: true }));
+  await w.tick('0 * * * *');
+  await w.tick('* * * * *', 5);
+  assert.equal(w.slackPosts.length, 1);
+  assert.equal(w.db.raw.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 1);
+});
+
+test('orders-check reports what happened to each Shopify order', { skip }, async () => {
+  const w = await createWorld();
+  w.journeys.set('gid://shopify/Order/30', ready());
+  const rung = order(30, 30);
+  await w.webhook(rung);
+  w.shopifyOrders.push(rung, order(31, 20, { source_name: 'shop_app' }), order(32, 10));
+  const report = await w.admin('/admin/orders-check?hours=24');
+  assert.match(report, /3 Shopify orders in the last 24 hours\. By source_name: web 2, shop_app \(skipped\) 1/);
+  assert.match(report, /#30 .*\n {4}-> rang · meta \/ paid-social · customer_journey/);
+  assert.match(report, /#31 .*source_name=shop_app\n {4}-> skipped/);
+  assert.match(report, /#32 .*\n {4}-> MISSED/);
+});

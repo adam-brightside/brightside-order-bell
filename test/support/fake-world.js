@@ -39,6 +39,7 @@ export async function createWorld() {
   const w = {
     db,
     journeys: new Map(), // order gid -> customerJourneySummary, or a function returning one / a Response
+    shopifyOrders: [], // what Shopify's orders query returns, as webhook-style orders (see order())
     slackPosts: [], // { ts, text, blocks }
     slackEdits: [],
     slackFail: {}, // Slack method -> error code to return
@@ -57,7 +58,16 @@ export async function createWorld() {
     url = String(url);
     if (url.includes('/admin/oauth/access_token')) return json({ access_token: 'tok', scope: 'read_orders', expires_in: 86399 });
     if (url.includes('/graphql.json')) {
-      const { variables } = JSON.parse(init.body);
+      const { query, variables } = JSON.parse(init.body);
+      if (query.includes('orders(first')) {
+        const nodes = [...w.shopifyOrders].sort((a, b) => b.created_at.localeCompare(a.created_at)).map((o) => ({
+          id: o.admin_graphql_api_id, legacyResourceId: String(o.id), name: o.name, createdAt: o.created_at,
+          sourceName: o.source_name, test: !!o.test,
+          totalPriceSet: { shopMoney: { amount: o.total_price, currencyCode: o.currency } },
+          lineItems: { nodes: o.line_items.map((li) => ({ title: li.title, variantTitle: li.variant_title, quantity: li.quantity })) },
+        }));
+        return json({ data: { orders: { nodes } } });
+      }
       let s = w.journeys.get(variables?.id);
       if (typeof s === 'function') s = s();
       if (s instanceof Response) return s;
@@ -105,7 +115,12 @@ export async function createWorld() {
       await Promise.all(waits);
       return res;
     },
-    tick: (cron = '* * * * *') => worker.scheduled({ cron }, w.env, { waitUntil() {} }),
+    // minute = the minute of the hour the cron fires at (the catch-up job runs on multiples of 5)
+    tick: (cron = '* * * * *', minute = 1) => {
+      const t = new Date();
+      t.setUTCMinutes(minute, 0, 0);
+      return worker.scheduled({ cron, scheduledTime: t.getTime() }, w.env, { waitUntil() {} });
+    },
     async admin(path) {
       const res = await worker.fetch(new Request(`https://bell${path}`, { method: 'POST', headers: { 'x-admin-key': 'admin' } }), w.env, {});
       return res.text();

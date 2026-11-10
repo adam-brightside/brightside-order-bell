@@ -2,11 +2,11 @@
 // Shopify orders/create webhook → Slack bell message + running tally tab
 
 import { resolveAttribution } from './utm.js';
-import { postOrderMessage, updateOrderMessage, slackApi } from './slack.js';
+import { postOrderMessage, updateOrderMessage, slackApi, prettyDate } from './slack.js';
 import { parseLandingUrl } from './utm.js';
 import { refreshDashboard, localYmd } from './dashboard.js';
 import { sendToSheet, syncSheet } from './sheets.js';
-import { hasShopifyCreds, getShopifyToken, fetchJourney, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
+import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -93,6 +93,11 @@ export default {
           ].filter(Boolean);
           return new Response(lines.join('\n'));
         }
+        if (url.pathname === '/admin/orders-check') {
+          // Read-only: lists Shopify's recent orders and what the bell did with each (?hours=48).
+          const hours = Number(url.searchParams.get('hours')) || 48;
+          return new Response(await ordersCheck(env, hours));
+        }
         if (url.pathname === '/admin/sync-sheet') {
           // Copies every stored real order to the Google Sheet (skips ones already there)
           const r = await syncSheet(env, null);
@@ -111,6 +116,9 @@ export default {
   async scheduled(event, env, ctx) {
     if (event.cron !== '0 * * * *') {
       await processPending(env); // every minute: ring the bell for held orders
+      if (hasShopifyCreds(env) && new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
+        await catchUpMissedOrders(env, 2).catch((e) => console.error('Catch-up failed:', e.message));
+      }
       // ...then look again for orders that posted before Shopify's journey was ready (it can take an hour+).
       if (!hasShopifyCreds(env)) return;
       const r = await recheckOrders(env, { days: FOLLOWUP_HOURS / 24, limit: 5 });
@@ -128,6 +136,7 @@ export default {
       refreshDashboard(env),
       syncSheet(env, 35),
     ];
+    if (hasShopifyCreds(env)) jobs.push(catchUpMissedOrders(env, 48)); // a longer look back once an hour
     const results = await Promise.allSettled(jobs);
     results.forEach((r) => r.status === 'rejected' && console.error('scheduled job failed', r.reason?.stack || r.reason));
   },
@@ -157,10 +166,11 @@ async function verifyShopifyHmac(rawBody, header, secret) {
   return diff === 0;
 }
 
+// Only online-store orders count (skip POS, draft orders, subscription renewals, wholesale apps, etc.)
+const onlineSources = (env) => (env.ONLINE_SOURCE_NAMES || 'web').split(',').map((s) => s.trim());
+
 async function processOrder(order, env, { isTest = false } = {}) {
-  // Only online-store orders (skip POS, draft orders, wholesale apps, etc.)
-  const onlineSources = (env.ONLINE_SOURCE_NAMES || 'web').split(',').map((s) => s.trim());
-  if (!isTest && !onlineSources.includes(order.source_name)) {
+  if (!isTest && !onlineSources(env).includes(order.source_name)) {
     console.log(`Skipping order ${order.name}: source_name=${order.source_name}`);
     return;
   }
@@ -220,6 +230,57 @@ async function processOrder(order, env, { isTest = false } = {}) {
   // A setup problem (bad credentials, missing scope) won't fix itself: post now and say why.
   if (journey.error && !journey.error.transient) return finalizeOrder(env, row, journey);
   console.log(`${rec.name}: journey not ready yet — holding the bell`);
+}
+
+// Safety net for missed webhooks: asks Shopify for recent orders and rings the bell for any online
+// order the webhook never delivered. Returns the names of the orders it caught up.
+async function catchUpMissedOrders(env, hours) {
+  await ensureSchema(env);
+  const orders = await fetchRecentOrders(env, hours);
+  const known = await knownOrderIds(env, hours);
+  const missed = orders
+    .filter((o) => !known.has(String(o.id)) && !o.test && onlineSources(env).includes(o.source_name))
+    .reverse() // oldest first
+    .slice(0, 10); // stay under the per-run request limit; the next run picks up the rest
+  for (const o of missed) {
+    console.warn(`Catch-up: ${o.name} never arrived by webhook, ringing it now`);
+    await processOrder(o, env);
+  }
+  return missed.map((o) => o.name);
+}
+
+async function knownOrderIds(env, hours) {
+  const since = new Date(Date.now() - (hours + 1) * 3600000).toISOString();
+  const { results } = await env.DB.prepare('SELECT id FROM orders WHERE created_at >= ?').bind(since).all();
+  return new Set(results.map((r) => r.id));
+}
+
+// Plain-text report for /admin/orders-check.
+async function ordersCheck(env, hours) {
+  await ensureSchema(env);
+  const tz = env.STORE_TIMEZONE || 'America/New_York';
+  const orders = await fetchRecentOrders(env, hours);
+  const since = new Date(Date.now() - (hours + 1) * 3600000).toISOString();
+  const { results } = await env.DB.prepare(
+    'SELECT id, posted, slack_ts, source, medium, attribution_method FROM orders WHERE created_at >= ?',
+  ).bind(since).all();
+  const rows = new Map(results.map((r) => [r.id, r]));
+  const online = onlineSources(env);
+  const counts = {};
+  const lines = orders.map((o) => {
+    const row = rows.get(String(o.id));
+    let status;
+    if (o.test) status = 'Shopify test order (posted as [TEST], not counted)';
+    else if (!online.includes(o.source_name)) status = `skipped: not an online-store order (ONLINE_SOURCE_NAMES = ${online.join(', ')})`;
+    else if (!row) status = 'MISSED: the webhook never arrived (the catch-up job rings it within 5 minutes)';
+    else if (!row.posted) status = 'held: waiting for Shopify visit data';
+    else status = `rang${row.slack_ts ? '' : ' (no Slack post linked)'} · ${row.source} / ${row.medium} · ${row.attribution_method}`;
+    const key = online.includes(o.source_name) ? o.source_name : `${o.source_name} (skipped)`;
+    counts[key] = (counts[key] || 0) + 1;
+    return `${o.name}  ${prettyDate(o.created_at, tz)}  $${o.total_price}  source_name=${o.source_name}\n    -> ${status}`;
+  });
+  const bySource = Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(', ') || 'none';
+  return [`${orders.length} Shopify orders in the last ${hours} hours. By source_name: ${bySource}`, '', ...lines].join('\n');
 }
 
 // How long after posting the per-minute job keeps looking for Shopify's journey (the hourly job covers 3 days).

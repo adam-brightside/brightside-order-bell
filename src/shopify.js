@@ -163,3 +163,32 @@ export function fallbackMethodLabel(journey, maxWaitMinutes = 10) {
   if (journey.error) return `landing_site (Shopify lookup failed: ${snippet(journey.error.message, 300)})`;
   return `landing_site (Shopify visit data not ready after ${maxWaitMinutes} min; this post updates when it arrives)`;
 }
+
+const RECENT_ORDERS_QUERY = `query ($q: String!) { orders(first: 100, sortKey: CREATED_AT, reverse: true, query: $q) { nodes {
+  id legacyResourceId name createdAt sourceName test
+  totalPriceSet { shopMoney { amount currencyCode } }
+  lineItems(first: 50) { nodes { title variantTitle quantity } }
+} } }`;
+
+// Orders created in the last `hours`, newest first, shaped like the orders/create webhook payload
+// (minus landing_site / referring_site, which the customer journey supplies).
+export async function fetchRecentOrders(env, hours) {
+  const since = new Date(Date.now() - hours * 3600000).toISOString();
+  const j = await shopifyGraphql(env, RECENT_ORDERS_QUERY, { q: `created_at:>='${since}'` });
+  if (j.errors || !j.data?.orders) {
+    throw new ShopifyError(`Shopify GraphQL error: ${snippet(describeGraphqlErrors(j.errors || 'no orders returned'), 300)}`);
+  }
+  return j.data.orders.nodes.map((o) => ({
+    id: o.legacyResourceId,
+    admin_graphql_api_id: o.id,
+    name: o.name,
+    created_at: o.createdAt,
+    source_name: o.sourceName,
+    test: o.test,
+    total_price: o.totalPriceSet?.shopMoney?.amount,
+    currency: o.totalPriceSet?.shopMoney?.currencyCode,
+    line_items: (o.lineItems?.nodes || []).map((li) => ({ title: li.title, variant_title: li.variantTitle, quantity: li.quantity })),
+    landing_site: null,
+    referring_site: null,
+  }));
+}
