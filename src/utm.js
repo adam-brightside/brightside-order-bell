@@ -62,6 +62,11 @@ export function parseLandingUrl(fullUrl) {
   return out;
 }
 
+function isOwnSite(host, storefrontDomain) {
+  const self = String(storefrontDomain || '').replace(/^www\./, '');
+  return !!host && (host === self || host.endsWith('.' + self) || host.endsWith('myshopify.com'));
+}
+
 function hostOf(url) {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -87,6 +92,8 @@ export function resolveAttribution({ landingSite, referringSite, journeyVisit, s
   } else {
     fullUrl = buildFullUrl(landingSite, storefrontDomain);
   }
+  // A click from one of the shop's own pages isn't a referral (Shopify sometimes reports one).
+  if (isOwnSite(hostOf(referrer), storefrontDomain)) referrer = null;
 
   const parsed = parseLandingUrl(fullUrl);
   const utm = { ...parsed.utm };
@@ -113,14 +120,12 @@ export function resolveAttribution({ landingSite, referringSite, journeyVisit, s
   if (!source) {
     inferred = true;
     const refHost = hostOf(referrer);
-    const selfHost = String(storefrontDomain || '').replace(/^www\./, '');
-    const isSelf = refHost && (refHost === selfHost || refHost.endsWith('.' + selfHost) || refHost.endsWith('myshopify.com'));
     const rule = CLICK_ID_RULES.find(([keys]) => keys.some((k) => parsed.clickIds.includes(k)));
     if (rule) {
       [, source] = rule;
       medium = medium || rule[2];
       inferredFrom = 'click_id';
-    } else if (refHost && !isSelf) {
+    } else if (refHost) {
       const [src, med] = classifyReferrer(refHost);
       source = src;
       medium = medium || med;

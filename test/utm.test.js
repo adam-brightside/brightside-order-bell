@@ -92,3 +92,14 @@ test('resolveAttribution applies the grouping', () => {
   assert.deepEqual([a.source, a.medium, a.campaign], ['meta', 'paid-social', 'All_Winners']);
   assert.match(a.fullUrl, /utm_source=fb&utm_medium=SFL-TOF_ACQ_Scaling-CBO/, 'raw tags kept in the URL');
 });
+
+test('a referrer on the shop\'s own site is dropped', () => {
+  const a = resolveAttribution({
+    landingSite: '/',
+    journeyVisit: { landingPage: 'https://drinkbrightside.com/pages/magnesium-v-kanna?utm_source=facebook&utm_medium=paid', referrerUrl: 'https://drinkbrightside.com/pages/magnesium-v-kanna', utmParameters: {} },
+    storefrontDomain: 'drinkbrightside.com',
+  });
+  assert.equal(a.referrer, null);
+  const b = resolveAttribution({ landingSite: '/', referringSite: 'https://www.drinkbrightside.com/cart', storefrontDomain: 'drinkbrightside.com' });
+  assert.deepEqual([b.referrer, b.source], [null, '(direct)']);
+});
