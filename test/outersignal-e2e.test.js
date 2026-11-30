@@ -115,3 +115,17 @@ test('/admin/profiles-check reports deliveries, matches and field fill', { skip 
   assert.match(report, /Not matched \(most recent\): #999/);
   assert.match(report, /Fields filled: order_count 100%, age 50%, gender 50%, state 0%/);
 });
+
+test('/admin/profiles-check explains rejected deliveries without keeping their contents', { skip }, async () => {
+  const w = await createWorld();
+  w_ = w;
+  w.env.OUTERSIGNAL_WEBHOOK_SECRET = SECRET;
+  assert.match(await w.admin('/admin/profiles-check'), /No delivery attempts have reached the bell at all/);
+  await send(w, { order: '#1', email: 'someone@example.com' }, { secret: 'not-the-same' });
+  const { default: worker } = await import('../src/index.js');
+  await worker.fetch(new Request('https://bell/ingest/outersignal', { method: 'POST', body: '{}' }), w.env, {});
+  await send(w, { name: 'Some One' });
+  const report = await w.admin('/admin/profiles-check');
+  assert.match(report, /ignored: no order number \(fields received: name\)\n.*rejected: no X-Signature-256 header[^\n]*\n.*rejected: signature does not match/);
+  assert.ok(!report.includes('example.com') && !report.includes('Some One'), 'payload contents are not kept');
+});

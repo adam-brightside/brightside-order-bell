@@ -56,19 +56,40 @@ async function verifySignature(rawBody, header, secret) {
 }
 
 // POST /ingest/outersignal, signed with X-Signature-256: sha256=<hex HMAC of the body, OUTERSIGNAL_WEBHOOK_SECRET>.
+// The last few delivery outcomes, kept so /admin/profiles-check can say why nothing is being saved.
+// Only the outcome, never the payload (which could hold personal data if the template were changed).
+async function logDelivery(env, outcome) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM meta WHERE key = 'outersignal_deliveries'").first();
+    const log = [{ at: new Date().toISOString(), outcome }, ...JSON.parse(row?.value || '[]')].slice(0, 5);
+    await env.DB.prepare("INSERT INTO meta (key, value) VALUES ('outersignal_deliveries', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(JSON.stringify(log)).run();
+  } catch (e) {
+    console.warn('could not log OuterSignal delivery', e.message);
+  }
+}
+
 export async function handleOuterSignalWebhook(request, env) {
   const raw = await request.arrayBuffer();
-  if (!(await verifySignature(raw, request.headers.get('x-signature-256'), env.OUTERSIGNAL_WEBHOOK_SECRET))) {
+  const header = request.headers.get('x-signature-256');
+  if (!(await verifySignature(raw, header, env.OUTERSIGNAL_WEBHOOK_SECRET))) {
+    await logDelivery(env, !header ? 'rejected: no X-Signature-256 header (is the Signing Secret filled in on the Playbook?)'
+      : !/^sha256=[0-9a-f]{64}$/i.test(header) ? 'rejected: X-Signature-256 is not in the sha256=<hex> format'
+        : 'rejected: signature does not match (the Playbook and Cloudflare secrets differ)');
     return new Response('Invalid signature', { status: 401 });
   }
   let p;
   try {
     p = JSON.parse(new TextDecoder().decode(raw));
   } catch {
+    await logDelivery(env, `rejected: the body is not valid JSON (${raw.byteLength} bytes; check the Payload Template)`);
     return new Response('Body must be JSON', { status: 400 });
   }
-  const orderName = blank(p.order);
-  if (!orderName) return new Response('Ignored: no order number in the payload', { status: 200 });
+  const orderName = blank(p?.order);
+  if (!orderName) {
+    await logDelivery(env, `ignored: no order number (fields received: ${Object.keys(p || {}).slice(0, 12).join(', ') || 'none'})`);
+    return new Response('Ignored: no order number in the payload', { status: 200 });
+  }
   const name = orderName.startsWith('#') ? orderName : `#${orderName}`;
   const age = num(p.age);
   const spent = num(p.total_spent);
@@ -86,6 +107,7 @@ export async function handleOuterSignalWebhook(request, env) {
     occupationOf(blank(p.job_title)), num(p.order_count) != null ? Math.round(num(p.order_count)) : null,
     spent != null ? Math.round(spent * 100) : null,
   ).run();
+  await logDelivery(env, `saved ${name}`);
   return new Response(`Saved profile for ${name}.`);
 }
 
@@ -157,12 +179,17 @@ export async function profilesCheck(env) {
       SUM(age IS NOT NULL) AS age, SUM(gender IS NOT NULL) AS gender, SUM(state IS NOT NULL) AS state,
       SUM(occupation IS NOT NULL) AS occupation, SUM(persona IS NOT NULL) AS persona, SUM(order_count IS NOT NULL) AS order_count
     FROM order_profiles`).first();
+  const log = JSON.parse((await env.DB.prepare("SELECT value FROM meta WHERE key = 'outersignal_deliveries'").first())?.value || '[]');
+  const recentDeliveries = log.length
+    ? ['Last delivery attempts (newest first):', ...log.map((d) => `  ${d.at}  ${d.outcome}`)]
+    : ['No delivery attempts have reached the bell at all.'];
   if (!total.n) {
     return [
       'No OuterSignal profiles received yet.',
       env.OUTERSIGNAL_WEBHOOK_SECRET ? 'OUTERSIGNAL_WEBHOOK_SECRET is set.' : 'OUTERSIGNAL_WEBHOOK_SECRET is NOT set: every delivery is being rejected (401).',
-      'If the secret is set, check the Playbook is active and its Webhook URL ends in /ingest/outersignal.',
-    ].join('\n');
+      ...recentDeliveries,
+      log.length ? '' : 'Check the Playbook is active, its Webhook URL ends in /ingest/outersignal, and it has had an order to send.',
+    ].filter(Boolean).join('\n');
   }
   const since = new Date(Date.now() - 86400000).toISOString();
   const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM order_profiles WHERE received_at >= ?').bind(since).first();
@@ -176,5 +203,6 @@ export async function profilesCheck(env) {
     `${matched.n} of ${total.n} match an order the bell has.`,
     unmatched.length ? `Not matched (most recent): ${unmatched.map((u) => u.order_name).join(', ')} (orders the bell skipped or never had, or a different order-number format).` : '',
     `Fields filled: ${['order_count', 'age', 'gender', 'state', 'occupation', 'persona'].map(fill).join(', ')}.`,
+    ...recentDeliveries,
   ].filter(Boolean).join('\n');
 }
