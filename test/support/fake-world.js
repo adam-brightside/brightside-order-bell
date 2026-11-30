@@ -41,6 +41,10 @@ export async function createWorld() {
     journeys: new Map(), // order gid -> customerJourneySummary, or a function returning one / a Response
     shopifyOrders: [], // what Shopify's orders query returns, as webhook-style orders (see order())
     // Fake Anthropic Messages API: `reply` is the text Claude returns, or a function returning a Response
+    // Fake Meta Marketing API insights rows ({ date_start, campaign_id, campaign_name, spend, ... }), or error
+    meta: { rows: [], error: null, requests: [] },
+    // Fake Klaviyo reporting: values-report results per kind, and names by ID
+    klaviyo: { campaign: [], flow: [], names: {}, requests: [], error: null },
     anthropic: { reply: '• Orders rose 25% on meta / paid-social.\n• Suggested action: keep the top ad running.', requests: [] },
     slackPosts: [], // { ts, text, blocks }
     slackEdits: [],
@@ -95,6 +99,20 @@ export async function createWorld() {
       if (method === 'conversations.canvases.create') return json({ ok: true, canvas_id: 'F1' });
       return json({ ok: true });
     }
+    if (url.startsWith('https://graph.facebook.com/')) {
+      w.meta.requests.push(url);
+      if (w.meta.error) return json({ error: { message: w.meta.error } }, 400);
+      return json({ data: w.meta.rows });
+    }
+    if (url.startsWith('https://a.klaviyo.com/api/')) {
+      const path = url.slice('https://a.klaviyo.com/api/'.length);
+      w.klaviyo.requests.push({ path, headers: init.headers, body: init.body && JSON.parse(init.body) });
+      if (w.klaviyo.error) return json({ errors: [{ detail: w.klaviyo.error }] }, 403);
+      const report = /^(campaign|flow)-values-reports\//.exec(path);
+      if (report) return json({ data: { attributes: { results: w.klaviyo[report[1]] } } });
+      const id = /^(?:campaign|flow)s\/([^/]+)\//.exec(path)?.[1];
+      return json({ data: { id, attributes: { name: w.klaviyo.names[id] || id } } });
+    }
     if (url.startsWith('https://api.anthropic.com/')) {
       w.anthropic.requests.push({ url, headers: init.headers, body: JSON.parse(init.body) });
       const r = w.anthropic.reply;
@@ -132,6 +150,11 @@ export async function createWorld() {
       const t = minute instanceof Date ? minute : new Date();
       if (!(minute instanceof Date)) t.setUTCMinutes(minute, 0, 0);
       return worker.scheduled({ cron, scheduledTime: t.getTime() }, w.env, { waitUntil() {} });
+    },
+    async ingest(body, key = w.env.INGEST_KEY) {
+      const req = new Request('https://bell/ingest/spend', { method: 'POST', body: JSON.stringify(body), headers: { 'x-ingest-key': key || '' } });
+      const res = await worker.fetch(req, w.env, {});
+      return { status: res.status, text: await res.text() };
     },
     async admin(path) {
       const res = await worker.fetch(new Request(`https://bell${path}`, { method: 'POST', headers: { 'x-admin-key': 'admin' } }), w.env, {});
