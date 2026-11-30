@@ -118,6 +118,15 @@ Mondays at 8am store time (daylight saving included), the hourly job posts last 
 - If the API call fails, the numbers still post, with a note that the commentary failed.
 - Needs the `ANTHROPIC_API_KEY` secret. Leave `DIGEST_CHANNEL_ID` blank to turn the digest (and alerts) off.
 
+## Spend, ROAS and email in the digest
+The digest adds three sections when their data is connected; each source is optional and a failure is noted under the post instead of stopping it.
+- **Ad spend & ROAS.** Spend per platform and campaign, stored in D1 (`ad_spend`). ROAS = revenue the bell tracked from that platform's tagged orders ÷ spend, so every platform is judged the same way (not by its own reporting). MER = all online revenue ÷ all spend. Orders match a spend campaign when their `utm_campaign` is the campaign's name or ID.
+  - **Meta:** pulled from the Marketing API (`META_AD_ACCOUNT_ID` var + `META_ACCESS_TOKEN` secret, a system-user token with `ads_read`), daily at 6am and before each digest.
+  - **Google Ads:** `google-ads/spend-to-order-bell.js`, scheduled daily in Google Ads, posts the last 7 days to `POST /ingest/spend` (header `x-ingest-key: <INGEST_KEY>`).
+  - **Anything else (e.g. Vibe):** post `{ "platform": "vibe", "rows": [{ "date": "YYYY-MM-DD", "campaign_id", "campaign_name", "spend", "impressions", "clicks" }] }` to the same endpoint. Streaming-TV spend is shown with a note rather than judged on tracked orders.
+- **Email.** Klaviyo campaign and top-5 flow stats for the week (`KLAVIYO_API_KEY` secret, read-only, + `KLAVIYO_CONVERSION_METRIC_ID` var), next to the orders the bell tracked from each email.
+- **Worth a look.** Rule-based flags: campaigns to scale (ROAS ≥ 2x and ≥ 1.5× their platform, 2+ orders), campaigns with $50+ spend and no tracked orders, tagging gaps (paid orders whose campaign tag matches no spend), emails that sold, and emails to 500+ people with under 0.5% clicks.
+
 ## Anomaly alerts
 Checked every 5 minutes; posted to `ALERT_CHANNEL_ID`, or `DIGEST_CHANNEL_ID` if that's not set (off if neither is).
 - **No orders:** more than `NO_ORDER_ALERT_HOURS` (default 12) of waking time (7am–11pm store time) since the last order. Overnight hours don't count. One alert per quiet spell, until a new order arrives.
@@ -136,4 +145,5 @@ All are `POST` with header `x-admin-key: <ADMIN_KEY>`.
 | `/admin/fix-slack?days=60` | Edits old Slack posts to match stored data (needs `channels:history`); `&all=1` re-edits every post, paging with `&offset=N` |
 | `/admin/normalize` | Applies the source grouping to orders stored before it existed; safe to re-run |
 | `/admin/sync-sheet` | Re-sends every stored order to the Google Sheet |
+| `/admin/spend-check` | Refreshes Meta spend and shows which spend and email sources are connected, with 14 days of totals |
 | `/admin/digest-now` | Posts last week's digest to `DIGEST_CHANNEL_ID` now (for testing; Monday's still goes out) |
