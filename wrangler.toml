@@ -33,6 +33,7 @@ KLAVIYO_CONVERSION_METRIC_ID = "S4BKGy"         # Klaviyo's Shopify "Placed Orde
 #   META_ACCESS_TOKEN (Meta system user token with ads_read), KLAVIYO_API_KEY (read-only private key)
 #   INGEST_KEY (shared with the Google Ads script, for POST /ingest/spend)
 #   VIBE_CLIENT_ID + VIBE_CLIENT_SECRET (Vibe Developer Platform app, client credentials, reporting:read + advertisers:read)
+#   OUTERSIGNAL_WEBHOOK_SECRET (the Signing Secret on the OuterSignal Playbook webhook to /ingest/outersignal)
 #   SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET (optional, Dev Dashboard app with read_orders)
 
 # ---- Google Sheet sync (optional) ----

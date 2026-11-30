@@ -44,3 +44,17 @@ CREATE TABLE IF NOT EXISTS ad_spend (
   extra         TEXT,
   PRIMARY KEY (platform, date, campaign_id)
 );
+
+-- Per-order customer profiles from the OuterSignal webhook (created automatically; see src/outersignal.js)
+CREATE TABLE IF NOT EXISTS order_profiles (
+  order_name    TEXT PRIMARY KEY,
+  received_at   TEXT,
+  age           INTEGER,
+  gender        TEXT,
+  state         TEXT,
+  country       TEXT,
+  persona       TEXT,
+  occupation    TEXT,
+  order_count   INTEGER,
+  total_spent_cents INTEGER
+);

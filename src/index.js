@@ -11,6 +11,7 @@ import { checkNoOrders, checkAttribution } from './alerts.js';
 import { handleSpendIngest, syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek } from './klaviyo.js';
 import { syncVibeSpend, vibeConnected } from './vibe.js';
+import { handleOuterSignalWebhook } from './outersignal.js';
 import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
@@ -24,6 +25,10 @@ export default {
     // Ad spend pushed by the Google Ads script (or any other platform), header x-ingest-key: <INGEST_KEY>
     if (request.method === 'POST' && url.pathname === '/ingest/spend') {
       return handleSpendIngest(request, env);
+    }
+    // Per-order customer profiles from an OuterSignal Playbook webhook (signed with OUTERSIGNAL_WEBHOOK_SECRET)
+    if ((request.method === 'POST' || request.method === 'PUT') && url.pathname === '/ingest/outersignal') {
+      return handleOuterSignalWebhook(request, env);
     }
 
     // Admin helpers (require header x-admin-key: <ADMIN_KEY>)

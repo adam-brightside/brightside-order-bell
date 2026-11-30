@@ -7,6 +7,7 @@ import { periodStarts, localParts, zonedTime } from './dashboard.js';
 import { syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek, siteWeeks } from './klaviyo.js';
 import { orderInsights } from './insights.js';
+import { buyerFacts } from './outersignal.js';
 
 const DIGEST_MODEL = 'claude-sonnet-5-5';
 
@@ -80,7 +81,7 @@ export async function computeDigest(env, now = new Date()) {
   const sync = await syncMetaSpend(env, weeks.prior.start, weeks.last.end).catch((e) => ({ error: e.message }));
   if (sync.error) notes.push(`Meta spend could not be refreshed (${sync.error}); Meta figures may be incomplete.`);
   const money_ = (cents) => money(cents, env.CURRENCY || 'USD');
-  const [spendLast, spendPrior, email, emailOrders, site, insights] = await Promise.all([
+  const [spendLast, spendPrior, email, emailOrders, site, insights, buyers] = await Promise.all([
     spendWeek(env, weeks.last),
     spendWeek(env, weeks.prior),
     emailWeek(env, new Date(zonedTime(weeks.last.start, 0, tz)).toISOString(),
@@ -90,11 +91,12 @@ export async function computeDigest(env, now = new Date()) {
       .bind(weeks.last.start, weeks.last.end).all().then((r) => new Map(r.results.map((x) => [x.k, x]))),
     siteWeeks(env, weeks, tz).catch((e) => ({ error: e.message })),
     orderInsights(env, weeks, { money: money_, change, pct }),
+    buyerFacts(env, weeks, { money: money_, pct }),
   ]);
   if (email.error) notes.push(`Klaviyo email stats could not be loaded (${email.error}).`);
   if (site.error) notes.push(`Klaviyo site and list stats could not be loaded (${site.error}).`);
   return { weeks, last, prior, channels, campaigns, ads, spend: { last: spendLast, prior: spendPrior }, email, emailOrders,
-    site, insights, notes, currency: env.CURRENCY || 'USD' };
+    site, insights, buyers, notes, currency: env.CURRENCY || 'USD' };
 }
 
 const pct = (x) => `${(Math.round(x * 1000) / 10).toFixed(1)}%`;
@@ -240,6 +242,7 @@ export function digestFacts(d) {
     ...marketingFacts(d, m),
     ...siteFacts(d.site),
     ...withoutNotes(d.insights),
+    ...d.buyers,
   };
 }
 
@@ -298,6 +301,16 @@ export function renderMarketing(f) {
       ...(g ? [`*List growth:* email +${g.email_subscribes} / -${g.email_unsubscribes} (week before +${g.prior_week_email_subscribes} / -${g.prior_week_email_unsubscribes}) · SMS +${g.sms_subscribes} (week before +${g.prior_week_sms_subscribes})`] : []),
     ].join('\n'));
   }
+  if (f.buyers) {
+    const b = f.buyers;
+    const mix = (title, rows) => (rows.length ? `*${title}:* ${rows.map((r) => `${esc(r.value)} ${r.share}`).join(' · ')}` : null);
+    blocks.push([
+      `*Who bought* (OuterSignal profiles for ${b.orders_with_profile} of ${b.orders_total} orders)`,
+      `*New customers:* ${b.new_customer_orders} orders (${b.new_customer_share}; week before ${b.prior_week_new_customer_share}) · new ${b.new_customer_revenue} vs returning ${b.returning_customer_revenue}`,
+      ...b.new_customers_by_channel.map((c) => `• ${esc(c.channel)}: ${c.new_customer_orders} of ${c.orders} new (${c.new_share})`),
+      mix('Age', b.age), mix('Gender', b.gender), mix('States', b.top_states), mix('Work', b.occupations), mix('Personas', b.personas),
+    ].filter(Boolean).join('\n'));
+  }
   const lines = [];
   if (f.product_mix?.length) lines.push('*Products (units)*', ...f.product_mix.map((x) => `• ${esc(x.product)}: ${x.units} (${x.units_change})`));
   if (f.subscriptions) lines.push(`*Subscription-tagged orders:* ${f.subscriptions.subscription_tagged_orders} of ${f.subscriptions.orders_with_data} (${f.subscriptions.share}) · ${f.subscriptions.revenue}`);
@@ -326,6 +339,7 @@ Rules:
 - If there were few orders, say the week is too small to read much into.
 - Respect data_notes: don't judge a channel the data can't measure fairly (for example streaming TV).
 - "platform_reported_*" figures are the ad platform's own claims and overlap with other channels: never add them to store revenue.
+- "buyers" (from OuterSignal) says which orders came from new vs returning customers, by channel, and the age, gender, location and work mix of buyers. It covers only orders OuterSignal has profiled; say so if coverage is low.
 - The JSON may also include product mix, discount codes, subscription-tagged orders, landing pages, timing, a site funnel and list growth. Use whichever tells the clearest story; you don't need to mention every section.
 - Plain text. Start each bullet with "• ". No title, no bold, no intro or sign-off.`;
 
