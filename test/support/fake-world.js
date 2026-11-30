@@ -44,7 +44,12 @@ export async function createWorld() {
     // Fake Meta Marketing API insights rows ({ date_start, campaign_id, campaign_name, spend, ... }), or error
     meta: { rows: [], error: null, requests: [] },
     // Fake Klaviyo reporting: values-report results per kind, and names by ID
-    klaviyo: { campaign: [], flow: [], names: {}, requests: [], error: null },
+    klaviyo: { campaign: [], flow: [], names: {}, requests: [], error: null,
+      metrics: [], // [{ id, name, integration }] for the metrics list
+      counts: {}, // metric id -> daily counts returned by metric-aggregates (same for both weeks)
+    },
+    // Fake Vibe Developer Platform: report rows, how many polls before READY, and every request seen
+    vibe: { rows: [], pollsUntilReady: 1, advertisers: ['adv-1'], tokenError: null, requests: [] },
     anthropic: { reply: '• Orders rose 25% on meta / paid-social.\n• Suggested action: keep the top ad running.', requests: [] },
     slackPosts: [], // { ts, text, blocks }
     slackEdits: [],
@@ -108,11 +113,35 @@ export async function createWorld() {
       const path = url.slice('https://a.klaviyo.com/api/'.length);
       w.klaviyo.requests.push({ path, headers: init.headers, body: init.body && JSON.parse(init.body) });
       if (w.klaviyo.error) return json({ errors: [{ detail: w.klaviyo.error }] }, 403);
+      if (path.startsWith('metrics/')) {
+        return json({ data: w.klaviyo.metrics.map((m) => ({ type: 'metric', id: m.id, attributes: { name: m.name, integration: { name: m.integration } } })), links: { next: null } });
+      }
+      if (path === 'metric-aggregates/') {
+        const id = JSON.parse(init.body).data.attributes.metric_id;
+        return json({ data: { attributes: { dates: [], data: [{ dimensions: [], measurements: { count: w.klaviyo.counts[id] || [] } }] } } });
+      }
       const report = /^(campaign|flow)-values-reports\//.exec(path);
       if (report) return json({ data: { attributes: { results: w.klaviyo[report[1]] } } });
       const id = /^(?:campaign|flow)s\/([^/]+)\//.exec(path)?.[1];
       return json({ data: { id, attributes: { name: w.klaviyo.names[id] || id } } });
     }
+    if (url.startsWith('https://api.vibe.co/')) {
+      const path = url.slice('https://api.vibe.co'.length);
+      w.vibe.requests.push({ path, method: init.method || 'GET', headers: init.headers, body: init.body });
+      if (path === '/oauth2/token') {
+        if (w.vibe.tokenError) return json({ error: 'invalid_client', error_description: w.vibe.tokenError }, 401);
+        return json({ access_token: 'vibe-token', token_type: 'Bearer', expires_in: 1800 });
+      }
+      if (path.startsWith('/advertisers')) return json({ data: w.vibe.advertisers.map((id) => ({ id, name: 'Brightside' })), total: 1, limit: 100, offset: 0 });
+      if (path === '/reports') return json({ id: 'r1', status: 'CREATED', created_at: '2026-11-30T11:00:00Z' }, 201);
+      if (path === '/reports/r1') {
+        const polls = w.vibe.requests.filter((r) => r.path === '/reports/r1').length;
+        return polls >= w.vibe.pollsUntilReady
+          ? json({ id: 'r1', status: 'READY', download_url: 'https://files.vibe.test/r1.json', created_at: '2026-11-30T11:00:00Z' })
+          : json({ id: 'r1', status: 'PROCESSING', created_at: '2026-11-30T11:00:00Z' });
+      }
+    }
+    if (url === 'https://files.vibe.test/r1.json') return json(w.vibe.rows);
     if (url.startsWith('https://api.anthropic.com/')) {
       w.anthropic.requests.push({ url, headers: init.headers, body: JSON.parse(init.body) });
       const r = w.anthropic.reply;
