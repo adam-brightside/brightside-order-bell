@@ -110,6 +110,19 @@ Every 5 minutes, and hourly over the last 48 hours, the Worker asks Shopify for 
 ## Source grouping
 Sources and mediums are lowercased, and any non-organic Meta traffic (`facebook / paid`, `fb / <campaign>`, `ig / cpc`, …) is filed as `meta / paid-social` so the tallies add up. The raw tags stay in each order's Full URL.
 
+## Weekly digest
+Mondays at 8am store time (daylight saving included), the hourly job posts last week (Mon–Sun) vs the week before to `DIGEST_CHANNEL_ID`: orders, revenue, average order value, and the top 5 source/medium pairs, campaigns and ads (Term), each with its week-over-week change. Below the numbers, Claude (`claude-sonnet-5-5`) adds 3–5 bullets: what moved, the likely reason, one suggested action.
+
+- Only the computed totals and top-5 lists are sent to the Anthropic API: no order numbers, items or customer details.
+- The prompt forbids numbers that aren't in the data, and the Worker double-checks: any number in the commentary that isn't in the data is flagged under the post.
+- If the API call fails, the numbers still post, with a note that the commentary failed.
+- Needs the `ANTHROPIC_API_KEY` secret. Leave `DIGEST_CHANNEL_ID` blank to turn the digest (and alerts) off.
+
+## Anomaly alerts
+Checked every 5 minutes; posted to `ALERT_CHANNEL_ID`, or `DIGEST_CHANNEL_ID` if that's not set (off if neither is).
+- **No orders:** more than `NO_ORDER_ALERT_HOURS` (default 12) of waking time (7am–11pm store time) since the last order. Overnight hours don't count. One alert per quiet spell, until a new order arrives.
+- **Weak attribution:** more than 60% of the last 10 orders are `(direct)` or posted before Shopify's visit data was ready. At most one alert per day.
+
 ## Admin commands
 All are `POST` with header `x-admin-key: <ADMIN_KEY>`.
 
@@ -123,3 +136,4 @@ All are `POST` with header `x-admin-key: <ADMIN_KEY>`.
 | `/admin/fix-slack?days=60` | Edits old Slack posts to match stored data (needs `channels:history`); `&all=1` re-edits every post, paging with `&offset=N` |
 | `/admin/normalize` | Applies the source grouping to orders stored before it existed; safe to re-run |
 | `/admin/sync-sheet` | Re-sends every stored order to the Google Sheet |
+| `/admin/digest-now` | Posts last week's digest to `DIGEST_CHANNEL_ID` now (for testing; Monday's still goes out) |
