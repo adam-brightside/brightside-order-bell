@@ -110,6 +110,11 @@ Every 5 minutes, and hourly over the last 48 hours, the Worker asks Shopify for 
 ## Source grouping
 Sources and mediums are lowercased, and any non-organic Meta traffic (`facebook / paid`, `fb / <campaign>`, `ig / cpc`, …) is filed as `meta / paid-social` so the tallies add up. The raw tags stay in each order's Full URL.
 
+## /bell slash command
+`/bell digest`, `/bell profiles`, `/bell spend`, `/bell orders 72`, `/bell recheck 21`, `/bell fixslack 21`, `/bell normalize`, `/bell refresh`, `/bell test`, `/bell syncsheet`, `/bell shopify`; `/bell help` lists them. The bell checks Slack's signature on every request (`SLACK_SIGNING_SECRET`), runs only for member IDs in `SLACK_COMMAND_USERS`, answers within Slack's 3 seconds, and posts the result to the caller only.
+
+Setup: in the Slack app, **Slash Commands → Create New Command**: command `/bell`, Request URL `https://<worker>/slack/command`; reinstall the app; put **Basic Information → Signing Secret** in the `SLACK_SIGNING_SECRET` secret and your member ID (profile → ⋮ → Copy member ID) in `SLACK_COMMAND_USERS`.
+
 ## Weekly digest
 Mondays at 8am store time (daylight saving included), the hourly job posts last week (Mon–Sun) vs the week before to `DIGEST_CHANNEL_ID`: orders, revenue, average order value, and the top 5 source/medium pairs, campaigns and ads (Term), each with its week-over-week change. Below the numbers, Claude (`claude-sonnet-5-5`) adds 3–5 bullets: what moved, the likely reason, one suggested action.
 
@@ -142,7 +147,7 @@ Checked every 5 minutes; posted to `ALERT_CHANNEL_ID`, or `DIGEST_CHANNEL_ID` if
 - **Weak attribution:** more than 60% of the last 10 orders are `(direct)` or posted before Shopify's visit data was ready. At most one alert per day.
 
 ## Admin commands
-All are `POST` with header `x-admin-key: <ADMIN_KEY>`.
+All are `POST` with header `x-admin-key: <ADMIN_KEY>`, or run them from Slack with `/bell <command>` (below).
 
 | Path | What it does |
 |---|---|

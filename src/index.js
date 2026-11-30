@@ -12,10 +12,11 @@ import { handleSpendIngest, syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek } from './klaviyo.js';
 import { syncVibeSpend, vibeConnected } from './vibe.js';
 import { handleOuterSignalWebhook, profilesCheck } from './outersignal.js';
+import { handleSlashCommand } from './slash.js';
 import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
-export default {
+const worker = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
@@ -25,6 +26,11 @@ export default {
     // Ad spend pushed by the Google Ads script (or any other platform), header x-ingest-key: <INGEST_KEY>
     if (request.method === 'POST' && url.pathname === '/ingest/spend') {
       return handleSpendIngest(request, env);
+    }
+    // /bell slash command from Slack: runs an admin route on the caller's behalf, as if with the admin key
+    if (request.method === 'POST' && url.pathname === '/slack/command') {
+      return handleSlashCommand(request, env, ctx, (path) => worker.fetch(
+        new Request(`https://bell${path}`, { method: 'POST', headers: { 'x-admin-key': env.ADMIN_KEY || '' } }), env, ctx));
     }
     // Per-order customer profiles from an OuterSignal Playbook webhook (signed with OUTERSIGNAL_WEBHOOK_SECRET)
     if ((request.method === 'POST' || request.method === 'PUT') && url.pathname === '/ingest/outersignal') {
@@ -186,6 +192,7 @@ export default {
     results.forEach((r) => r.status === 'rejected' && console.error('scheduled job failed', r.reason?.stack || r.reason));
   },
 };
+export default worker;
 
 async function handleShopifyWebhook(request, env, ctx) {
   const raw = await request.arrayBuffer();

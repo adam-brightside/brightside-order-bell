@@ -49,6 +49,7 @@ export async function createWorld() {
       counts: {}, // metric id -> daily counts returned by metric-aggregates (same for both weeks)
     },
     // Fake Vibe Developer Platform: report rows, how many polls before READY, and every request seen
+    slashReplies: [], // bodies posted to a slash command's response_url
     vibe: { rows: [], pollsUntilReady: 1, advertisers: ['adv-1'], tokenError: null, requests: [] },
     anthropic: { reply: '• Orders rose 25% on meta / paid-social.\n• Suggested action: keep the top ad running.', requests: [] },
     slackPosts: [], // { ts, text, blocks }
@@ -142,6 +143,10 @@ export async function createWorld() {
       }
     }
     if (url === 'https://files.vibe.test/r1.json') return json(w.vibe.rows);
+    if (url.startsWith('https://hooks.slack.com/commands/')) {
+      w.slashReplies.push(JSON.parse(init.body));
+      return new Response('ok');
+    }
     if (url.startsWith('https://api.anthropic.com/')) {
       w.anthropic.requests.push({ url, headers: init.headers, body: JSON.parse(init.body) });
       const r = w.anthropic.reply;
