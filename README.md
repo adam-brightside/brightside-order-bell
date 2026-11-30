@@ -128,6 +128,12 @@ The digest adds three sections when their data is connected; each source is opti
 - **Email.** Klaviyo campaign and top-5 flow stats for the week (`KLAVIYO_API_KEY` secret, read-only, + `KLAVIYO_CONVERSION_METRIC_ID` var), next to the orders the bell tracked from each email.
 - **Site funnel and list growth.** Product views → add to cart → checkout started → orders, with conversion rates, plus email and SMS subscribes and unsubscribes, from Klaviyo's event counts (same key).
 - **Products and offers (from the bell's own data).** Units by product (add-ons like package protection left out), discount codes used, subscription-tagged orders (Skio's order tags), top landing pages, and orders by day and time of day. Discount codes and tags are recorded from the order webhook since this feature shipped; older orders and orders rung by the catch-up job don't have them, and the digest says how many orders the figures cover.
+- **Who bought (OuterSignal).** OuterSignal has no read API, so an OuterSignal Playbook sends each newly enriched order to `POST /ingest/outersignal` (signed with `OUTERSIGNAL_WEBHOOK_SECRET`; `X-Signature-256: sha256=<hex HMAC of the body>`). The digest then shows new vs returning customers overall and by channel, and the age, gender, state, occupation and persona mix of last week's buyers, with how many orders are covered. Only these payload fields are used, and only coarse values are stored (`order_profiles`); job titles are reduced to a broad category and dropped:
+  ```json
+  { "order": "{{order.name}}", "order_count": "{{order.count}}", "total_spent": "{{order.total_spent}}",
+    "age": "{{profile.age}}", "gender": "{{profile.gender}}", "state": "{{profile.state}}", "country": "{{profile.country}}",
+    "persona": "{{profile.persona}}", "job_title": "{{profile.job_title}}" }
+  ```
 - **Worth a look.** Rule-based flags: campaigns to scale (ROAS ≥ 2x and ≥ 1.5× their platform, 2+ orders), campaigns with $50+ spend and no tracked orders, tagging gaps (paid orders whose campaign tag matches no spend), emails that sold, and emails to 500+ people with under 0.5% clicks.
 
 ## Anomaly alerts
