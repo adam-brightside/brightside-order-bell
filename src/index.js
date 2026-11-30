@@ -11,7 +11,7 @@ import { checkNoOrders, checkAttribution } from './alerts.js';
 import { handleSpendIngest, syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek } from './klaviyo.js';
 import { syncVibeSpend, vibeConnected } from './vibe.js';
-import { handleOuterSignalWebhook } from './outersignal.js';
+import { handleOuterSignalWebhook, profilesCheck } from './outersignal.js';
 import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
@@ -126,6 +126,10 @@ export default {
             r.commentary ? 'AI commentary: included.' : 'AI commentary: FAILED (numbers were posted anyway).',
             r.note ? `Note: ${r.note}` : '',
           ].filter(Boolean).join('\n'));
+        }
+        if (url.pathname === '/admin/profiles-check') {
+          // Read-only: whether OuterSignal profiles are arriving and matching orders.
+          return new Response(await profilesCheck(env));
         }
         if (url.pathname === '/admin/spend-check') {
           // Refreshes Meta spend and shows what spend and email data the digest will see for the last 14 days.

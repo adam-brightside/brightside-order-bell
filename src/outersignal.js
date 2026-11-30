@@ -149,3 +149,32 @@ export async function buyerFacts(env, weeks, { money, pct }) {
     },
   };
 }
+
+// Plain-text report for /admin/profiles-check: is the OuterSignal webhook delivering, and do profiles match orders?
+export async function profilesCheck(env) {
+  await env.DB.prepare(PROFILE_SCHEMA).run();
+  const total = await env.DB.prepare(`SELECT COUNT(*) AS n, MAX(received_at) AS latest,
+      SUM(age IS NOT NULL) AS age, SUM(gender IS NOT NULL) AS gender, SUM(state IS NOT NULL) AS state,
+      SUM(occupation IS NOT NULL) AS occupation, SUM(persona IS NOT NULL) AS persona, SUM(order_count IS NOT NULL) AS order_count
+    FROM order_profiles`).first();
+  if (!total.n) {
+    return [
+      'No OuterSignal profiles received yet.',
+      env.OUTERSIGNAL_WEBHOOK_SECRET ? 'OUTERSIGNAL_WEBHOOK_SECRET is set.' : 'OUTERSIGNAL_WEBHOOK_SECRET is NOT set: every delivery is being rejected (401).',
+      'If the secret is set, check the Playbook is active and its Webhook URL ends in /ingest/outersignal.',
+    ].join('\n');
+  }
+  const since = new Date(Date.now() - 86400000).toISOString();
+  const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM order_profiles WHERE received_at >= ?').bind(since).first();
+  const matched = await env.DB.prepare('SELECT COUNT(*) AS n FROM order_profiles p JOIN orders o ON o.name = p.order_name').first();
+  const { results: unmatched } = await env.DB.prepare(
+    'SELECT p.order_name FROM order_profiles p LEFT JOIN orders o ON o.name = p.order_name WHERE o.id IS NULL ORDER BY p.received_at DESC LIMIT 5',
+  ).all();
+  const fill = (k) => `${k} ${Math.round((total[k] / total.n) * 100)}%`;
+  return [
+    `${total.n} profiles received (${recent.n} in the last 24 hours); latest at ${total.latest}.`,
+    `${matched.n} of ${total.n} match an order the bell has.`,
+    unmatched.length ? `Not matched (most recent): ${unmatched.map((u) => u.order_name).join(', ')} (orders the bell skipped or never had, or a different order-number format).` : '',
+    `Fields filled: ${['order_count', 'age', 'gender', 'state', 'occupation', 'persona'].map(fill).join(', ')}.`,
+  ].filter(Boolean).join('\n');
+}

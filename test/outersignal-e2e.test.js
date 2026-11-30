@@ -100,3 +100,18 @@ test('without profiles, the digest leaves the section out', { skip }, async () =
   await sendWeeklyDigest(w.env, new Date('2026-11-30T13:00:00Z'));
   assert.doesNotMatch(w.slackPosts.at(-1).blocks.map((b) => b.text?.text || '').join(), /Who bought/);
 });
+
+test('/admin/profiles-check reports deliveries, matches and field fill', { skip }, async () => {
+  const w = await createWorld();
+  w_ = w;
+  assert.match(await w.admin('/admin/profiles-check'), /No OuterSignal profiles received yet\.\nOUTERSIGNAL_WEBHOOK_SECRET is NOT set/);
+  w.env.OUTERSIGNAL_WEBHOOK_SECRET = SECRET;
+  w.insertOrder({ id: 1, createdAt: '2026-11-24T15:00:00Z', localDate: '2026-11-24' });
+  await send(w, { order: '#1', order_count: '1', age: '38', gender: 'female' });
+  await send(w, { order: '#999', order_count: '2' });
+  const report = await w.admin('/admin/profiles-check');
+  assert.match(report, /^2 profiles received \(2 in the last 24 hours\)/);
+  assert.match(report, /1 of 2 match an order the bell has\./);
+  assert.match(report, /Not matched \(most recent\): #999/);
+  assert.match(report, /Fields filled: order_count 100%, age 50%, gender 50%, state 0%/);
+});

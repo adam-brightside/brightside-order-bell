@@ -154,5 +154,6 @@ All are `POST` with header `x-admin-key: <ADMIN_KEY>`.
 | `/admin/fix-slack?days=60` | Edits old Slack posts to match stored data (needs `channels:history`); `&all=1` re-edits every post, paging with `&offset=N` |
 | `/admin/normalize` | Applies the source grouping to orders stored before it existed; safe to re-run |
 | `/admin/sync-sheet` | Re-sends every stored order to the Google Sheet |
+| `/admin/profiles-check` | Shows whether OuterSignal profiles are arriving, how many match the bell's orders, and which fields are filled |
 | `/admin/spend-check` | Refreshes Meta spend and shows which spend and email sources are connected, with 14 days of totals |
 | `/admin/digest-now` | Posts last week's digest to `DIGEST_CHANNEL_ID` now (for testing; Monday's still goes out) |
