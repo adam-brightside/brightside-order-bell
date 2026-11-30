@@ -8,6 +8,9 @@ import { refreshDashboard, localYmd } from './dashboard.js';
 import { sendToSheet, syncSheet } from './sheets.js';
 import { sendWeeklyDigest, maybeSendWeeklyDigest } from './digest.js';
 import { checkNoOrders, checkAttribution } from './alerts.js';
+import { handleSpendIngest, syncMetaSpend, spendWeek } from './spend.js';
+import { emailWeek } from './klaviyo.js';
+import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
 export default {
@@ -16,6 +19,10 @@ export default {
 
     if (request.method === 'POST' && url.pathname === '/webhooks/shopify/orders-create') {
       return handleShopifyWebhook(request, env, ctx);
+    }
+    // Ad spend pushed by the Google Ads script (or any other platform), header x-ingest-key: <INGEST_KEY>
+    if (request.method === 'POST' && url.pathname === '/ingest/spend') {
+      return handleSpendIngest(request, env);
     }
 
     // Admin helpers (require header x-admin-key: <ADMIN_KEY>)
@@ -114,6 +121,10 @@ export default {
             r.note ? `Note: ${r.note}` : '',
           ].filter(Boolean).join('\n'));
         }
+        if (url.pathname === '/admin/spend-check') {
+          // Refreshes Meta spend and shows what spend and email data the digest will see for the last 14 days.
+          return new Response(await spendCheck(env));
+        }
         if (url.pathname === '/admin/sync-sheet') {
           // Copies every stored real order to the Google Sheet (skips ones already there)
           const r = await syncSheet(env, null);
@@ -157,6 +168,9 @@ export default {
     ];
     if (hasShopifyCreds(env)) jobs.push(catchUpMissedOrders(env, 48)); // a longer look back once an hour
     jobs.push(maybeSendWeeklyDigest(env, new Date(event.scheduledTime))); // Mondays 8am store time
+    if (localParts(new Date(event.scheduledTime), env.STORE_TIMEZONE || 'America/New_York').hour === 6) {
+      jobs.push(syncMetaSpend(env, daysAgo(env, 7), daysAgo(env, 0))); // daily refresh: Meta revises recent days
+    }
     const results = await Promise.allSettled(jobs);
     results.forEach((r) => r.status === 'rejected' && console.error('scheduled job failed', r.reason?.stack || r.reason));
   },
@@ -250,6 +264,30 @@ async function processOrder(order, env, { isTest = false } = {}) {
   // A setup problem (bad credentials, missing scope) won't fix itself: post now and say why.
   if (journey.error && !journey.error.transient) return finalizeOrder(env, row, journey);
   console.log(`${rec.name}: journey not ready yet — holding the bell`);
+}
+
+const daysAgo = (env, n) => ymdIn(new Date(Date.now() - n * 86400000), env.STORE_TIMEZONE || 'America/New_York');
+
+// Plain-text report for /admin/spend-check.
+async function spendCheck(env) {
+  const lines = [];
+  const since = daysAgo(env, 13);
+  const until = daysAgo(env, 0);
+  const meta = await syncMetaSpend(env, since, until).catch((e) => ({ error: e.message }));
+  lines.push(`Meta: ${meta.error ? `FAILED: ${meta.error}` : meta.skipped || `connected, refreshed ${meta.saved} campaign-days`}`);
+  const w = await spendWeek(env, { start: since, end: until });
+  const platforms = Object.entries(w.platforms);
+  lines.push(`Spend stored for ${since} to ${until}:`);
+  if (!platforms.length) lines.push('  none yet');
+  for (const [name, p] of platforms) {
+    lines.push(`  ${name}: $${(p.spendCents / 100).toFixed(2)} spend, ${p.orders} tracked orders, $${(p.revenueCents / 100).toFixed(2)} revenue`);
+  }
+  for (const u of w.untagged.slice(0, 10)) lines.push(`  tagging gap: ${u.platform} orders tagged "${u.campaign}" match no campaign in the spend data`);
+  const email = await emailWeek(env, new Date(Date.now() - 7 * 86400000).toISOString(), new Date().toISOString())
+    .catch((e) => ({ error: e.message }));
+  lines.push(`Klaviyo: ${email.error ? `FAILED: ${email.error}` : email.skipped || `connected, ${email.campaigns.length} campaigns and ${email.flows.length} flows sent in the last 7 days`}`);
+  lines.push(`Google Ads / Vibe: pushed to /ingest/spend (${env.INGEST_KEY ? 'INGEST_KEY is set' : 'INGEST_KEY is NOT set yet'}).`);
+  return lines.join('\n');
 }
 
 // Safety net for missed webhooks: asks Shopify for recent orders and rings the bell for any online

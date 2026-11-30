@@ -23,10 +23,14 @@ SHEETS_WEBHOOK_URL  = "https://script.google.com/macros/s/AKfycbwWRL0bSdz4rRAbiB
 DIGEST_CHANNEL_ID   = "C0CMZE7FGE9"                        # Slack channel for the Monday digest and alerts (blank = both off)
 NO_ORDER_ALERT_HOURS = "12"                       # waking hours (7am-11pm) without an order before an alert
 # ALERT_CHANNEL_ID  = ""                          # optional: send alerts to a different channel than the digest
+META_AD_ACCOUNT_ID  = ""                          # Meta ad account ID (digits) for spend/ROAS; blank = Meta off
+KLAVIYO_CONVERSION_METRIC_ID = "S4BKGy"         # Klaviyo's Shopify "Placed Order" metric
 
 # Secrets (set with `npx wrangler secret put NAME`, never commit):
 #   SLACK_BOT_TOKEN, SHOPIFY_WEBHOOK_SECRET, ADMIN_KEY
 #   ANTHROPIC_API_KEY (weekly digest commentary)
+#   META_ACCESS_TOKEN (Meta system user token with ads_read), KLAVIYO_API_KEY (read-only private key)
+#   INGEST_KEY (shared with the Google Ads script, for POST /ingest/spend)
 #   SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET (optional, Dev Dashboard app with read_orders)
 
 # ---- Google Sheet sync (optional) ----

@@ -25,3 +25,16 @@ CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT
 );
+
+-- Ad spend per platform, campaign and day (created automatically on first use; see src/spend.js)
+CREATE TABLE IF NOT EXISTS ad_spend (
+  platform      TEXT NOT NULL,
+  date          TEXT NOT NULL,
+  campaign_id   TEXT NOT NULL,
+  campaign_name TEXT,
+  spend_cents   INTEGER NOT NULL,
+  impressions   INTEGER,
+  clicks        INTEGER,
+  updated_at    TEXT,
+  PRIMARY KEY (platform, date, campaign_id)
+);

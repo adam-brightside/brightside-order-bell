@@ -3,7 +3,9 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { slackApi, esc, money } from './slack.js';
-import { periodStarts, localParts } from './dashboard.js';
+import { periodStarts, localParts, zonedTime } from './dashboard.js';
+import { syncMetaSpend, spendWeek } from './spend.js';
+import { emailWeek } from './klaviyo.js';
 
 const DIGEST_MODEL = 'claude-sonnet-5-5';
 
@@ -72,7 +74,95 @@ export async function computeDigest(env, now = new Date()) {
     topGroups(env, 'campaign', weeks),
     topGroups(env, 'term', weeks),
   ]);
-  return { weeks, last, prior, channels, campaigns, ads, currency: env.CURRENCY || 'USD' };
+  const notes = [];
+  // Refresh Meta spend first so this week's numbers are complete; Google and others push theirs.
+  const sync = await syncMetaSpend(env, weeks.prior.start, weeks.last.end).catch((e) => ({ error: e.message }));
+  if (sync.error) notes.push(`Meta spend could not be refreshed (${sync.error}); Meta figures may be incomplete.`);
+  const [spendLast, spendPrior, email, emailOrders] = await Promise.all([
+    spendWeek(env, weeks.last),
+    spendWeek(env, weeks.prior),
+    emailWeek(env, new Date(zonedTime(weeks.last.start, 0, tz)).toISOString(),
+      new Date(zonedTime(addDays(weeks.last.end, 1), 0, tz)).toISOString()).catch((e) => ({ error: e.message })),
+    env.DB.prepare(`SELECT LOWER(campaign) AS k, COUNT(*) AS n, SUM(total_cents) AS cents FROM orders
+      WHERE local_date BETWEEN ? AND ? AND source = 'klaviyo' AND campaign IS NOT NULL GROUP BY k`)
+      .bind(weeks.last.start, weeks.last.end).all().then((r) => new Map(r.results.map((x) => [x.k, x]))),
+  ]);
+  if (email.error) notes.push(`Klaviyo email stats could not be loaded (${email.error}).`);
+  return { weeks, last, prior, channels, campaigns, ads, spend: { last: spendLast, prior: spendPrior }, email, emailOrders,
+    notes, currency: env.CURRENCY || 'USD' };
+}
+
+const pct = (x) => `${(Math.round(x * 1000) / 10).toFixed(1)}%`;
+const roasOf = (revenueCents, spendCents) => (spendCents ? `${(revenueCents / spendCents).toFixed(2)}x` : 'n/a');
+
+// Spend, ROAS and email sections, plus rule-based opportunities. Everything here is computed, not modelled.
+function marketingFacts(d, m) {
+  const out = { opportunities: [], data_notes: [...d.notes] };
+  const { last, prior } = d.spend;
+  const totalSpend = Object.values(last.platforms).reduce((n, p) => n + p.spendCents, 0);
+  const priorSpend = Object.values(prior.platforms).reduce((n, p) => n + p.spendCents, 0);
+
+  if (totalSpend || priorSpend) {
+    out.paid_media = {
+      total_spend: m(totalSpend),
+      prior_week_total_spend: m(priorSpend),
+      spend_change: change(totalSpend, priorSpend),
+      mer: roasOf(d.last.cents, totalSpend),
+      prior_week_mer: roasOf(d.prior.cents, priorSpend),
+      platforms: Object.entries(last.platforms).filter(([, p]) => p.spendCents || p.orders).map(([name, p]) => {
+        const q = prior.platforms[name] || { spendCents: 0, revenueCents: 0 };
+        return { platform: name, spend: m(p.spendCents), prior_week_spend: m(q.spendCents), spend_change: change(p.spendCents, q.spendCents),
+          bell_orders: p.orders, bell_revenue: m(p.revenueCents), roas: roasOf(p.revenueCents, p.spendCents),
+          prior_week_roas: roasOf(q.revenueCents, q.spendCents) };
+      }),
+      top_campaigns_by_spend: [...last.campaigns].sort((a, b) => b.cents - a.cents).slice(0, 8).map((c) => ({
+        platform: c.platform, name: c.campaign_name || c.campaign_id, spend: m(c.cents), bell_orders: c.orders,
+        bell_revenue: m(c.revenueCents), roas: roasOf(c.revenueCents, c.cents) })),
+    };
+    for (const c of last.campaigns) {
+      const p = last.platforms[c.platform];
+      const name = c.campaign_name || c.campaign_id;
+      const platformRoas = p.spendCents ? p.revenueCents / p.spendCents : 0;
+      const roas = c.cents ? c.revenueCents / c.cents : 0;
+      if (c.orders >= 2 && roas >= 2 && roas >= 1.5 * platformRoas) {
+        out.opportunities.push(`Scale candidate: "${name}" (${c.platform}) returned ${roasOf(c.revenueCents, c.cents)} on ${m(c.cents)} spend, ${c.orders} orders`);
+      } else if (c.platform !== 'vibe' && c.cents >= 5000 && c.orders === 0) {
+        out.opportunities.push(`No tracked orders: "${name}" (${c.platform}) spent ${m(c.cents)} with 0 bell-attributed orders`);
+      }
+    }
+    const gaps = last.untagged.filter((u) => last.platforms[u.platform]?.spendCents);
+    if (gaps.length) {
+      const n = gaps.reduce((k, u) => k + u.orders, 0);
+      out.opportunities.push(`Tagging gap: ${n} paid order${n === 1 ? '' : 's'} carry campaign tags that match no campaign in the spend data (${gaps.slice(0, 4).map((u) => `${u.platform}: "${u.campaign}"`).join(', ')}), so their ROAS can't be credited`);
+    }
+    if (last.platforms.vibe?.spendCents) {
+      out.data_notes.push('Vibe is streaming TV: viewers rarely click, so its sales mostly arrive as direct or organic visits and its ROAS here understates it. Compare direct/organic orders in Vibe weeks instead.');
+    }
+  } else {
+    out.data_notes.push('No ad spend data for these weeks yet, so ROAS is not available.');
+  }
+
+  if (d.email?.campaigns) {
+    const bell = (name) => d.emailOrders.get(String(name).toLowerCase()) || { n: 0, cents: 0 };
+    out.email = {
+      campaigns: d.email.campaigns.map((c) => ({
+        name: c.name, recipients: c.recipients, open_rate: pct(c.recipients ? c.opens / c.recipients : 0),
+        click_rate: pct(c.recipients ? c.clicks / c.recipients : 0), clicks: c.clicks,
+        klaviyo_orders: c.conversions, klaviyo_revenue: m(Math.round(c.conversionValue * 100)),
+        bell_orders: bell(c.name).n, bell_revenue: m(bell(c.name).cents),
+      })),
+      top_flows: d.email.flows.map((f) => ({
+        name: f.name, recipients: f.recipients, click_rate: pct(f.recipients ? f.clicks / f.recipients : 0),
+        klaviyo_orders: f.conversions, klaviyo_revenue: m(Math.round(f.conversionValue * 100)),
+      })),
+    };
+    for (const c of out.email.campaigns) {
+      if (c.bell_orders) out.opportunities.push(`Email that sold: "${c.name}" brought ${c.bell_orders} tracked order${c.bell_orders === 1 ? '' : 's'} (${c.bell_revenue})`);
+      else if (c.recipients >= 500 && parseFloat(c.click_rate) < 0.5) out.opportunities.push(`Low clicks: "${c.name}" reached ${c.recipients} people and ${c.click_rate} clicked`);
+    }
+  }
+  out.opportunities = out.opportunities.slice(0, 8);
+  return out;
 }
 
 // The digest as plain values, already formatted, so the model can quote them without doing any math.
@@ -106,6 +196,7 @@ export function digestFacts(d) {
     top_source_medium: d.channels.map(group),
     top_campaigns: d.campaigns.map(group),
     top_ads: d.ads.map(group),
+    ...marketingFacts(d, m),
   };
 }
 
@@ -130,15 +221,44 @@ export function renderNumbers(f) {
   ].join('\n');
 }
 
+// The spend/ROAS, email and opportunity sections, one Slack block each (null when there's nothing to show).
+export function renderMarketing(f) {
+  const blocks = [];
+  if (f.paid_media) {
+    const p = f.paid_media;
+    blocks.push([
+      `*Ad spend:* ${p.total_spend} (${p.spend_change} vs ${p.prior_week_total_spend}) · *MER* (all online revenue ÷ spend): ${p.mer} (vs ${p.prior_week_mer})`,
+      ...p.platforms.map((x) => `• ${esc(x.platform)}: ${x.spend} spend · ${x.bell_orders} tracked orders · ${x.bell_revenue} · *ROAS ${x.roas}* (vs ${x.prior_week_roas})`),
+      '*Biggest campaigns by spend*',
+      ...p.top_campaigns_by_spend.map((c) => `• ${esc(c.name)} (${esc(c.platform)}): ${c.spend} → ${c.bell_orders} orders · ${c.bell_revenue} · ROAS ${c.roas}`),
+    ].join('\n'));
+  }
+  if (f.email) {
+    blocks.push([
+      '*Email campaigns last week*',
+      ...(f.email.campaigns.length
+        ? f.email.campaigns.map((c) => `• ${esc(c.name)}: ${c.recipients} sent · ${c.open_rate} opened · ${c.click_rate} clicked · ${c.bell_orders} tracked orders (${c.bell_revenue}) · Klaviyo credits ${c.klaviyo_orders} (${c.klaviyo_revenue})`)
+        : ['• _no campaigns sent_']),
+      ...(f.email.top_flows.length ? ['*Top flows*', ...f.email.top_flows.map((x) => `• ${esc(x.name)}: ${x.recipients} sent · ${x.click_rate} clicked · Klaviyo credits ${x.klaviyo_orders} (${x.klaviyo_revenue})`)] : []),
+    ].join('\n'));
+  }
+  if (f.opportunities.length) blocks.push(['*Worth a look*', ...f.opportunities.map((o) => `• ${esc(o)}`)].join('\n'));
+  return blocks;
+}
+
 const SYSTEM_PROMPT = `You write a short weekly sales note for the team behind a canned soda brand. You get last week's online-store numbers and the week before's as JSON, already formatted.
+
+The JSON can also hold ad spend per platform and campaign (ROAS = revenue the store tracked from that platform's tagged visits ÷ its spend; MER = all online revenue ÷ all spend), Klaviyo email results, a list of "opportunities" the system flagged by fixed rules, and data_notes about gaps in the data.
 
 Write 3 to 5 short bullets for Slack:
 - what moved most, and the likely reason (say "likely" or "possibly": you only see these numbers)
-- finish with exactly one suggested action
+- where there is spend or email data, what it says about where money and attention are best spent
+- finish with exactly one suggested action, preferably one of the flagged opportunities
 
 Rules:
 - Use only numbers that appear in the JSON, written exactly as they appear there. Never calculate, estimate, round or invent a number, percentage, total or difference.
 - If there were few orders, say the week is too small to read much into.
+- Respect data_notes: don't judge a channel the data can't measure fairly (for example streaming TV).
 - Plain text. Start each bullet with "• ". No title, no bold, no intro or sign-off.`;
 
 // Commentary text from Claude. Throws if the call fails or returns nothing usable.
@@ -193,7 +313,9 @@ export async function sendWeeklyDigest(env, now = new Date()) {
   const blocks = [
     { type: 'section', text: { type: 'mrkdwn', text: `*${title}*` } },
     { type: 'section', text: { type: 'mrkdwn', text: renderNumbers(facts).slice(0, 2990) } },
+    ...renderMarketing(facts).map((t) => ({ type: 'section', text: { type: 'mrkdwn', text: t.slice(0, 2990) } })),
   ];
+  if (facts.data_notes.length) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: facts.data_notes.map(esc).join('  ·  ').slice(0, 2990) }] });
   if (commentary) {
     blocks.push({ type: 'divider' }, { type: 'section', text: { type: 'mrkdwn', text: esc(commentary).slice(0, 2990) } });
   }
