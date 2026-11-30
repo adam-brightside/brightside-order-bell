@@ -40,6 +40,8 @@ export async function createWorld() {
     db,
     journeys: new Map(), // order gid -> customerJourneySummary, or a function returning one / a Response
     shopifyOrders: [], // what Shopify's orders query returns, as webhook-style orders (see order())
+    // Fake Anthropic Messages API: `reply` is the text Claude returns, or a function returning a Response
+    anthropic: { reply: '• Orders rose 25% on meta / paid-social.\n• Suggested action: keep the top ad running.', requests: [] },
     slackPosts: [], // { ts, text, blocks }
     slackEdits: [],
     slackFail: {}, // Slack method -> error code to return
@@ -78,7 +80,7 @@ export async function createWorld() {
       const p = Object.fromEntries(new URLSearchParams(init.body));
       if (w.slackFail[method]) return json({ ok: false, error: w.slackFail[method] });
       if (method === 'chat.postMessage') {
-        const post = { ts: String(++ts), text: p.text, blocks: JSON.parse(p.blocks || '[]') };
+        const post = { ts: String(++ts), channel: p.channel, text: p.text, blocks: JSON.parse(p.blocks || '[]') };
         w.slackPosts.push(post);
         return json({ ok: true, ts: post.ts });
       }
@@ -92,6 +94,15 @@ export async function createWorld() {
       }
       if (method === 'conversations.canvases.create') return json({ ok: true, canvas_id: 'F1' });
       return json({ ok: true });
+    }
+    if (url.startsWith('https://api.anthropic.com/')) {
+      w.anthropic.requests.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+      const r = w.anthropic.reply;
+      if (typeof r === 'function') return r();
+      return json({
+        id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn',
+        content: [{ type: 'text', text: r }], usage: { input_tokens: 10, output_tokens: 10 },
+      });
     }
     if (url.startsWith('https://script.google.com/')) {
       const b = JSON.parse(init.body);
@@ -116,14 +127,21 @@ export async function createWorld() {
       return res;
     },
     // minute = the minute of the hour the cron fires at (the catch-up job runs on multiples of 5)
+    // `at` can also be a Date, for tests that need a particular day and hour
     tick: (cron = '* * * * *', minute = 1) => {
-      const t = new Date();
-      t.setUTCMinutes(minute, 0, 0);
+      const t = minute instanceof Date ? minute : new Date();
+      if (!(minute instanceof Date)) t.setUTCMinutes(minute, 0, 0);
       return worker.scheduled({ cron, scheduledTime: t.getTime() }, w.env, { waitUntil() {} });
     },
     async admin(path) {
       const res = await worker.fetch(new Request(`https://bell${path}`, { method: 'POST', headers: { 'x-admin-key': 'admin' } }), w.env, {});
       return res.text();
+    },
+    // Stores an order directly, for tests about reporting rather than the bell
+    insertOrder({ id, createdAt, localDate, cents = 4000, source = 'meta', medium = 'paid-social', campaign = null, term = null, method = 'customer_journey' }) {
+      db.raw.prepare(`INSERT INTO orders (id, name, created_at, local_date, total_cents, currency, items, source, medium, campaign, term, attribution_method, posted)
+        VALUES (?, ?, ?, ?, ?, 'USD', '["1× Guava Glow (12 Pack)"]', ?, ?, ?, ?, ?, 1)`)
+        .run(String(id), `#${id}`, createdAt, localDate, cents, source, medium, campaign, term, method);
     },
     row: (id) => db.raw.prepare('SELECT * FROM orders WHERE id = ?').get(String(id)),
     footer: (post) => post.blocks.filter((b) => b.type === 'context').map((b) => b.elements[0].text).join(' | '),
