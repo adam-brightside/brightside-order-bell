@@ -1,0 +1,147 @@
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { createWorld, sqliteAvailable } from './support/fake-world.js';
+
+const skip = !sqliteAvailable && 'needs Node 22.5+ (node:sqlite)';
+beforeEach(() => { console.log = () => {}; console.warn = () => {}; console.error = () => {}; });
+
+const MONDAY_8AM = new Date('2026-11-30T13:00:00Z'); // Mon Nov 30, 8am New York
+
+async function digestWorld() {
+  const w = await createWorld();
+  Object.assign(w.env, { DIGEST_CHANNEL_ID: 'CDIGEST', ANTHROPIC_API_KEY: 'sk-test' });
+  // last week (Nov 23–29): 3 orders; the week before (Nov 16–22): 2 orders
+  w.insertOrder({ id: 1, createdAt: '2026-11-24T15:00:00Z', localDate: '2026-11-24', cents: 4674, campaign: 'meta-sales-broad', term: 'saras-jeephook2' });
+  w.insertOrder({ id: 2, createdAt: '2026-11-25T15:00:00Z', localDate: '2026-11-25', cents: 4674, campaign: 'meta-sales-broad', term: 'quiet-storm-adam' });
+  w.insertOrder({ id: 3, createdAt: '2026-11-27T15:00:00Z', localDate: '2026-11-27', cents: 9798, source: 'klaviyo', medium: 'email', campaign: 'Black Friday' });
+  w.insertOrder({ id: 4, createdAt: '2026-11-17T15:00:00Z', localDate: '2026-11-17', cents: 4674, campaign: 'meta-sales-broad', term: 'saras-jeephook2' });
+  w.insertOrder({ id: 5, createdAt: '2026-11-18T15:00:00Z', localDate: '2026-11-18', cents: 2450, source: '(direct)', medium: '(none)' });
+  return w;
+}
+
+test('digest-now posts the numbers, then Claude\'s commentary, to the digest channel', { skip }, async () => {
+  const w = await digestWorld();
+  const reply = await w.admin('/admin/digest-now');
+  assert.match(reply, /AI commentary: included/);
+  assert.equal(w.slackPosts.length, 1);
+  const post = w.slackPosts[0];
+  assert.equal(post.channel, 'CDIGEST');
+  const text = post.blocks.map((b) => b.text?.text || '').join('\n');
+  assert.ok(text.indexOf('*Orders:*') < text.indexOf('Suggested action'), 'numbers first, commentary after');
+  assert.match(text, /\*Orders:\* 3 \(\+50% vs 2\)/);
+  assert.match(text, /\*Revenue:\* \$191\.46 \(\+169% vs \$71\.24\)/);
+  assert.match(text, /\*Average order:\* \$63\.82/);
+  assert.match(text, /meta \/ paid-social: 2 orders \(\+100%\)/);
+  assert.match(text, /Black Friday: 1 order \(new\)/);
+});
+
+test('only the computed numbers go to the Anthropic API, with the right model', { skip }, async () => {
+  const w = await digestWorld();
+  await w.admin('/admin/digest-now');
+  assert.equal(w.anthropic.requests.length, 1);
+  const { body } = w.anthropic.requests[0];
+  assert.equal(body.model, 'claude-sonnet-5-5');
+  assert.match(body.system, /Never calculate, estimate, round or invent a number/);
+  const sent = JSON.stringify(body.messages);
+  for (const privateBit of ['#1', 'Guava Glow', '2026-11-24T15']) assert.ok(!sent.includes(privateBit), `must not send ${privateBit}`);
+  assert.match(sent, /\$191\.46/);
+});
+
+test('if the Anthropic API fails, the numbers still post with a note', { skip }, async () => {
+  const w = await digestWorld();
+  w.anthropic.reply = () => new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }), { status: 401 });
+  const reply = await w.admin('/admin/digest-now');
+  assert.match(reply, /AI commentary: FAILED/);
+  assert.equal(w.slackPosts.length, 1);
+  const blocks = w.slackPosts[0].blocks;
+  assert.match(blocks.map((b) => b.text?.text || '').join(), /\*Orders:\* 3/);
+  assert.match(blocks.at(-1).elements[0].text, /commentary couldn't be generated/);
+});
+
+test('commentary quoting a number that is not in the data gets flagged', { skip }, async () => {
+  const w = await digestWorld();
+  w.anthropic.reply = '• Revenue jumped 300% thanks to Black Friday.\n• Suggested action: repeat the email.';
+  await w.admin('/admin/digest-now');
+  assert.match(w.slackPosts[0].blocks.at(-1).elements[0].text, /Check these: 300 is not in the numbers above/);
+});
+
+test('the hourly cron sends the digest once, at Monday 8am New York time', { skip }, async () => {
+  const w = await digestWorld();
+  await w.tick('0 * * * *', new Date('2026-11-30T12:00:00Z')); // 7am
+  assert.equal(w.slackPosts.filter((p) => p.channel === 'CDIGEST').length, 0);
+  await w.tick('0 * * * *', MONDAY_8AM);
+  await w.tick('0 * * * *', MONDAY_8AM); // a repeat run in the same hour
+  await w.tick('0 * * * *', new Date('2026-11-30T14:00:00Z')); // 9am
+  assert.equal(w.slackPosts.filter((p) => p.channel === 'CDIGEST').length, 1);
+});
+
+test('no digest without DIGEST_CHANNEL_ID; digest-now says what to set', { skip }, async () => {
+  const w = await digestWorld();
+  delete w.env.DIGEST_CHANNEL_ID;
+  await w.tick('0 * * * *', MONDAY_8AM);
+  assert.equal(w.slackPosts.length, 0);
+  assert.match(await w.admin('/admin/digest-now'), /DIGEST_CHANNEL_ID is not set/);
+});
+
+test('no-orders alert: once per quiet spell, waking hours only, resets on a new order', { skip }, async () => {
+  const w = await createWorld();
+  w.env.DIGEST_CHANNEL_ID = 'CDIGEST';
+  // last order Mon 7am; by Tue 8am that's 16 + 1 = 17 waking hours
+  w.insertOrder({ id: 60, createdAt: '2026-11-30T12:00:00Z', localDate: '2026-11-30' });
+  await w.tick('* * * * *', new Date('2026-12-01T07:00:00Z')); // Tue 2am: overnight, no alert
+  assert.equal(w.slackPosts.length, 0);
+  await w.tick('* * * * *', new Date('2026-12-01T13:00:00Z')); // Tue 8am
+  assert.equal(w.slackPosts.length, 1);
+  assert.match(w.slackPosts[0].text, /No online orders for over 12 hours.*#60/);
+  assert.equal(w.slackPosts[0].channel, 'CDIGEST');
+  await w.tick('* * * * *', new Date('2026-12-01T18:00:00Z')); // later the same day: no repeat
+  assert.equal(w.slackPosts.length, 1);
+
+  w.insertOrder({ id: 61, createdAt: '2026-12-01T19:00:00Z', localDate: '2026-12-01' }); // Tue 2pm
+  await w.tick('* * * * *', new Date('2026-12-01T22:00:00Z')); // 3 hours later: fine
+  assert.equal(w.slackPosts.length, 1);
+  await w.tick('* * * * *', new Date('2026-12-02T20:00:00Z')); // Wed 3pm: 9 + 8 = 17 waking hours
+  assert.equal(w.slackPosts.length, 2);
+  assert.match(w.slackPosts[1].text, /#61/);
+});
+
+test('no-orders limit follows NO_ORDER_ALERT_HOURS', { skip }, async () => {
+  const w = await createWorld();
+  Object.assign(w.env, { NO_ORDER_ALERT_HOURS: '4', ALERT_CHANNEL_ID: 'CALERTS' });
+  w.insertOrder({ id: 62, createdAt: '2026-11-30T14:00:00Z', localDate: '2026-11-30' }); // Mon 9am
+  await w.tick('* * * * *', new Date('2026-11-30T18:00:00Z')); // 4 hours: not over
+  assert.equal(w.slackPosts.length, 0);
+  await w.tick('* * * * *', new Date('2026-11-30T18:05:00Z'));
+  assert.equal(w.slackPosts.length, 1);
+});
+
+test('attribution alert: over 60% of the last 10 weak, at most once a day', { skip }, async () => {
+  const w = await createWorld();
+  w.env.DIGEST_CHANNEL_ID = 'CDIGEST';
+  const add = (id, source, method = 'customer_journey') =>
+    w.insertOrder({ id, createdAt: `2026-11-30T1${id % 10}:00:00Z`, localDate: '2026-11-30', source, medium: '(none)', method });
+  for (let i = 70; i < 74; i++) add(i, 'meta');
+  for (let i = 74; i < 79; i++) add(i, '(direct)');
+  add(79, '(unknown)', 'landing_site'); // posted before visit data was ready
+  await w.tick('* * * * *', new Date('2026-11-30T20:00:00Z'));
+  assert.equal(w.slackPosts.length, 0, '6 of 10 is not over 60%');
+
+  w.insertOrder({ id: 80, createdAt: '2026-11-30T19:30:00Z', localDate: '2026-11-30', source: '(direct)', medium: '(none)' });
+  await w.tick('* * * * *', new Date('2026-11-30T20:05:00Z'));
+  assert.equal(w.slackPosts.length, 1);
+  assert.match(w.slackPosts[0].text, /7 of the last 10 orders have weak attribution: 6 show "\(direct\)".*1 posted before Shopify's visit data was ready \(#79\)/);
+  await w.tick('* * * * *', new Date('2026-11-30T22:00:00Z'));
+  assert.equal(w.slackPosts.length, 1, 'once a day');
+  await w.tick('* * * * *', new Date('2026-12-01T15:00:00Z')); // next day, still weak
+  assert.equal(w.slackPosts.length, 2);
+});
+
+test('alerts stay off until a digest or alert channel is set', { skip }, async () => {
+  const w = await createWorld();
+  w.insertOrder({ id: 90, createdAt: '2026-11-28T12:00:00Z', localDate: '2026-11-28' });
+  await w.tick('* * * * *', new Date('2026-11-30T20:00:00Z'));
+  assert.equal(w.slackPosts.length, 0);
+  w.env.ALERT_CHANNEL_ID = 'CALERTS';
+  await w.tick('* * * * *', new Date('2026-11-30T20:05:00Z'));
+  assert.equal(w.slackPosts[0].channel, 'CALERTS');
+});

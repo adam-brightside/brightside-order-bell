@@ -11,6 +11,30 @@ export function localYmd(date, tz) {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+// Weekday ("Mon"), hour (0-23) and minute of an instant in the given time zone; daylight saving included.
+export function localParts(date, tz) {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+      .formatToParts(date).map((x) => [x.type, x.value]),
+  );
+  return { weekday: p.weekday, hour: Number(p.hour), minute: Number(p.minute) };
+}
+
+// The UTC instant of a wall-clock time in the given time zone (e.g. 7:00 on 2026-11-01 in New York).
+export function zonedTime(ymd, hour, tz) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d, hour);
+  const offset = (t) => {
+    const p = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+        .formatToParts(new Date(t)).map((x) => [x.type, x.value]),
+    );
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - t;
+  };
+  const first = guess - offset(guess);
+  return guess - offset(first); // second pass settles instants near a daylight-saving switch
+}
+
 // weekStart: 0 = Sunday, 1 = Monday
 export function periodStarts(now, tz, weekStart = 1) {
   const today = localYmd(now, tz);

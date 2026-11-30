@@ -6,6 +6,8 @@ import { postOrderMessage, updateOrderMessage, slackApi, prettyDate } from './sl
 import { parseLandingUrl, normalizeChannel } from './utm.js';
 import { refreshDashboard, localYmd } from './dashboard.js';
 import { sendToSheet, syncSheet } from './sheets.js';
+import { sendWeeklyDigest, maybeSendWeeklyDigest } from './digest.js';
+import { checkNoOrders, checkAttribution } from './alerts.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
 export default {
@@ -103,6 +105,15 @@ export default {
           const r = await normalizeStoredOrders(env);
           return new Response(`Regrouped ${r.orders} orders:${r.changes.map((c) => `\n  ${c}`).join('')}\nGoogle Sheet: ${r.sheet}`);
         }
+        if (url.pathname === '/admin/digest-now') {
+          // Posts last week's digest to DIGEST_CHANNEL_ID right away (for testing; doesn't affect Monday's).
+          const r = await sendWeeklyDigest(env, new Date());
+          return new Response([
+            `Digest posted for ${r.week}: ${r.orders} orders, ${r.revenue}.`,
+            r.commentary ? 'AI commentary: included.' : 'AI commentary: FAILED (numbers were posted anyway).',
+            r.note ? `Note: ${r.note}` : '',
+          ].filter(Boolean).join('\n'));
+        }
         if (url.pathname === '/admin/sync-sheet') {
           // Copies every stored real order to the Google Sheet (skips ones already there)
           const r = await syncSheet(env, null);
@@ -121,8 +132,11 @@ export default {
   async scheduled(event, env, ctx) {
     if (event.cron !== '0 * * * *') {
       await processPending(env); // every minute: ring the bell for held orders
-      if (hasShopifyCreds(env) && new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
-        await catchUpMissedOrders(env, 2).catch((e) => console.error('Catch-up failed:', e.message));
+      if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
+        if (hasShopifyCreds(env)) await catchUpMissedOrders(env, 2).catch((e) => console.error('Catch-up failed:', e.message));
+        const now = new Date(event.scheduledTime);
+        await checkNoOrders(env, now).catch((e) => console.error('No-orders alert failed:', e.message));
+        await checkAttribution(env, now).catch((e) => console.error('Attribution alert failed:', e.message));
       }
       // ...then look again for orders that posted before Shopify's journey was ready (it can take an hour+).
       if (!hasShopifyCreds(env)) return;
@@ -142,6 +156,7 @@ export default {
       syncSheet(env, 35),
     ];
     if (hasShopifyCreds(env)) jobs.push(catchUpMissedOrders(env, 48)); // a longer look back once an hour
+    jobs.push(maybeSendWeeklyDigest(env, new Date(event.scheduledTime))); // Mondays 8am store time
     const results = await Promise.allSettled(jobs);
     results.forEach((r) => r.status === 'rejected' && console.error('scheduled job failed', r.reason?.stack || r.reason));
   },
