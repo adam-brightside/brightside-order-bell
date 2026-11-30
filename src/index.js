@@ -10,6 +10,7 @@ import { sendWeeklyDigest, maybeSendWeeklyDigest } from './digest.js';
 import { checkNoOrders, checkAttribution } from './alerts.js';
 import { handleSpendIngest, syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek } from './klaviyo.js';
+import { syncVibeSpend, vibeConnected } from './vibe.js';
 import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
@@ -170,6 +171,7 @@ export default {
     jobs.push(maybeSendWeeklyDigest(env, new Date(event.scheduledTime))); // Mondays 8am store time
     if (localParts(new Date(event.scheduledTime), env.STORE_TIMEZONE || 'America/New_York').hour === 6) {
       jobs.push(syncMetaSpend(env, daysAgo(env, 7), daysAgo(env, 0))); // daily refresh: Meta revises recent days
+      if (vibeConnected(env)) jobs.push(syncVibeSpend(env, daysAgo(env, 14), daysAgo(env, 1))); // Vibe reports take minutes
     }
     const results = await Promise.allSettled(jobs);
     results.forEach((r) => r.status === 'rejected' && console.error('scheduled job failed', r.reason?.stack || r.reason));
@@ -232,6 +234,12 @@ async function processOrder(order, env, { isTest = false } = {}) {
     items: (order.line_items || []).map(
       (li) => `${li.quantity}× ${li.title}${li.variant_title ? ` (${li.variant_title})` : ''}`,
     ),
+    // For the digest: discount codes used, total discount, and tags (e.g. Skio's subscription tags).
+    // The webhook carries them; orders rung by the catch-up job (from GraphQL) don't, and store null.
+    discount_codes: Array.isArray(order.discount_codes)
+      ? JSON.stringify(order.discount_codes.map((d) => String(d.code || '').toUpperCase()).filter(Boolean)) : null,
+    discount_cents: order.total_discounts != null ? Math.round(parseFloat(order.total_discounts) * 100) : null,
+    tags: typeof order.tags === 'string' ? order.tags : null,
   };
 
   // Admin test + Shopify bogus-gateway orders: post right away, never stored or counted.
@@ -246,12 +254,13 @@ async function processOrder(order, env, { isTest = false } = {}) {
   const res = await env.DB.prepare(
     `INSERT OR IGNORE INTO orders
       (id, name, created_at, local_date, total_cents, currency, items,
-       landing_page, full_url, source, medium, campaign, content, term, referrer, attribution_method, posted)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+       landing_page, full_url, source, medium, campaign, content, term, referrer, attribution_method, posted,
+       discount_codes, discount_cents, tags)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
   ).bind(
     rec.id, rec.name, rec.created_at, rec.local_date, rec.total_cents, rec.currency, JSON.stringify(rec.items),
     attr.landingPage, attr.fullUrl, attr.source, attr.medium, attr.campaign, attr.content, attr.term,
-    attr.referrer, attr.method,
+    attr.referrer, attr.method, rec.discount_codes, rec.discount_cents, rec.tags,
   ).run();
   if (res.meta.changes === 0) return; // already received
 
@@ -275,18 +284,22 @@ async function spendCheck(env) {
   const until = daysAgo(env, 0);
   const meta = await syncMetaSpend(env, since, until).catch((e) => ({ error: e.message }));
   lines.push(`Meta: ${meta.error ? `FAILED: ${meta.error}` : meta.skipped || `connected, refreshed ${meta.saved} campaign-days`}`);
+  // A web request shouldn't hang for minutes: wait about a minute here; the 6am job waits longer.
+  const vibe = await syncVibeSpend(env, since, until, { maxPolls: 6 }).catch((e) => ({ error: e.message }));
+  lines.push(`Vibe: ${vibe.error ? `FAILED: ${vibe.error}` : vibe.skipped || `connected, refreshed ${vibe.saved} campaign-days`}`);
   const w = await spendWeek(env, { start: since, end: until });
   const platforms = Object.entries(w.platforms);
   lines.push(`Spend stored for ${since} to ${until}:`);
   if (!platforms.length) lines.push('  none yet');
   for (const [name, p] of platforms) {
-    lines.push(`  ${name}: $${(p.spendCents / 100).toFixed(2)} spend, ${p.orders} tracked orders, $${(p.revenueCents / 100).toFixed(2)} revenue`);
+    lines.push(`  ${name}: $${(p.spendCents / 100).toFixed(2)} spend, ${p.orders} tracked orders, $${(p.revenueCents / 100).toFixed(2)} revenue`
+      + (p.platformPurchases != null ? `; ${name} itself reports ${p.platformPurchases} purchases, $${(p.platformRevenueCents / 100).toFixed(2)}` : ''));
   }
   for (const u of w.untagged.slice(0, 10)) lines.push(`  tagging gap: ${u.platform} orders tagged "${u.campaign}" match no campaign in the spend data`);
   const email = await emailWeek(env, new Date(Date.now() - 7 * 86400000).toISOString(), new Date().toISOString())
     .catch((e) => ({ error: e.message }));
   lines.push(`Klaviyo: ${email.error ? `FAILED: ${email.error}` : email.skipped || `connected, ${email.campaigns.length} campaigns and ${email.flows.length} flows sent in the last 7 days`}`);
-  lines.push(`Google Ads / Vibe: pushed to /ingest/spend (${env.INGEST_KEY ? 'INGEST_KEY is set' : 'INGEST_KEY is NOT set yet'}).`);
+  lines.push(`Google Ads: pushed to /ingest/spend (${env.INGEST_KEY ? 'INGEST_KEY is set' : 'INGEST_KEY is NOT set yet'}).`);
   return lines.join('\n');
 }
 
@@ -389,6 +402,9 @@ async function ensureSchema(env) {
   }
   if (!results.some((c) => c.name === 'slack_ts')) {
     await env.DB.prepare('ALTER TABLE orders ADD COLUMN slack_ts TEXT').run(); // Slack message id, for edits
+  }
+  for (const [col, type] of [['discount_codes', 'TEXT'], ['discount_cents', 'INTEGER'], ['tags', 'TEXT']]) {
+    if (!results.some((c) => c.name === col)) await env.DB.prepare(`ALTER TABLE orders ADD COLUMN ${col} ${type}`).run();
   }
   schemaChecked = true;
 }

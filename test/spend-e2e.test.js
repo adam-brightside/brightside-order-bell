@@ -90,9 +90,9 @@ test('digest shows spend, ROAS per platform and campaign, and MER', { skip }, as
   const text = await digestText(w);
   assert.match(text, /\*Ad spend:\* \$155\.00 \(\+210% vs \$50\.00\) · \*MER\* \(all online revenue ÷ spend\): 2\.77x \(vs 0\.93x\)/);
   assert.match(text, /• meta: \$130\.00 spend · 5 tracked orders · \$223\.70 · \*ROAS 1\.72x\* \(vs 0\.93x\)/);
-  assert.match(text, /• google: \$25\.00 spend · 1 tracked orders · \$46\.74 · \*ROAS 1\.87x\*/);
+  assert.match(text, /• google: \$25\.00 spend · 1 tracked order · \$46\.74 · \*ROAS 1\.87x\*/);
   assert.match(text, /• meta-sales-broad \(meta\): \$40\.00 → 3 orders · \$140\.22 · ROAS 3\.51x/);
-  assert.match(text, /• SFL-TOF_ACQ_Scaling-CBO \(meta\): \$30\.00 → 1 orders · \$58\.98 · ROAS 1\.97x/, 'matched by campaign ID');
+  assert.match(text, /• SFL-TOF_ACQ_Scaling-CBO \(meta\): \$30\.00 → 1 order · \$58\.98 · ROAS 1\.97x/, 'matched by campaign ID');
 });
 
 test('digest flags opportunities from fixed rules', { skip }, async () => {
@@ -108,7 +108,7 @@ test('digest flags opportunities from fixed rules', { skip }, async () => {
 test('digest shows email campaigns and top flows from Klaviyo', { skip }, async () => {
   const w = await marketingWorld();
   const text = await digestText(w);
-  assert.match(text, /• 11\/28: BF BOGO Free Offer: 1361 sent · 46\.4% opened · 1\.2% clicked · 1 tracked orders \(\$60\.45\) · Klaviyo credits 1 \(\$60\.45\)/);
+  assert.match(text, /• 11\/28: BF BOGO Free Offer: 1361 sent · 46\.4% opened · 1\.2% clicked · 1 tracked order \(\$60\.45\) · Klaviyo credits 1 \(\$60\.45\)/);
   assert.match(text, /• Welcome Series: 200 sent · 5\.0% clicked · Klaviyo credits 2 \(\$70\.00\)/);
   const report = w.klaviyo.requests.find((r) => r.path === 'campaign-values-reports/');
   assert.equal(report.body.data.attributes.conversion_metric_id, 'S4BKGy');

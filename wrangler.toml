@@ -25,12 +25,14 @@ NO_ORDER_ALERT_HOURS = "12"                       # waking hours (7am-11pm) with
 # ALERT_CHANNEL_ID  = ""                          # optional: send alerts to a different channel than the digest
 META_AD_ACCOUNT_ID  = ""                          # Meta ad account ID (digits) for spend/ROAS; blank = Meta off
 KLAVIYO_CONVERSION_METRIC_ID = "S4BKGy"         # Klaviyo's Shopify "Placed Order" metric
+# VIBE_ADVERTISER_ID = ""                        # optional: Vibe advertiser ID(s); default = all the app can see
 
 # Secrets (set with `npx wrangler secret put NAME`, never commit):
 #   SLACK_BOT_TOKEN, SHOPIFY_WEBHOOK_SECRET, ADMIN_KEY
 #   ANTHROPIC_API_KEY (weekly digest commentary)
 #   META_ACCESS_TOKEN (Meta system user token with ads_read), KLAVIYO_API_KEY (read-only private key)
 #   INGEST_KEY (shared with the Google Ads script, for POST /ingest/spend)
+#   VIBE_CLIENT_ID + VIBE_CLIENT_SECRET (Vibe Developer Platform app, client credentials, reporting:read + advertisers:read)
 #   SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET (optional, Dev Dashboard app with read_orders)
 
 # ---- Google Sheet sync (optional) ----

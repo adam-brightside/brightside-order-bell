@@ -43,7 +43,9 @@ test('only the computed numbers go to the Anthropic API, with the right model', 
   assert.equal(body.model, 'claude-sonnet-5-5');
   assert.match(body.system, /Never calculate, estimate, round or invent a number/);
   const sent = JSON.stringify(body.messages);
-  for (const privateBit of ['#1', 'Guava Glow', '2026-11-24T15']) assert.ok(!sent.includes(privateBit), `must not send ${privateBit}`);
+  // Aggregates only: product names appear in the product mix, but no order numbers, order lines or timestamps.
+  for (const privateBit of ['#1', '1× Guava Glow', '2026-11-24T15']) assert.ok(!sent.includes(privateBit), `must not send ${privateBit}`);
+  assert.match(sent, /Guava Glow \(12 Pack\)/, 'the product mix is included');
   assert.match(sent, /\$191\.46/);
 });
 

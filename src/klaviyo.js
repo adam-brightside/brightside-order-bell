@@ -89,3 +89,71 @@ export async function emailWeek(env, startIso, endIso) {
   flows.forEach((f) => { f.name = flowNames.get(f.id); });
   return { campaigns, flows };
 }
+
+// Site funnel and list growth from Klaviyo's event counts. Metrics are found by name; for the store
+// events, the Shopify integration's copy wins when Klaviyo has more than one with the same name.
+const SITE_METRICS = {
+  viewed_product: 'Viewed Product',
+  added_to_cart: 'Added to Cart',
+  checkout_started: 'Checkout Started',
+  placed_order: 'Placed Order',
+  email_subscribes: 'Subscribed to Email Marketing',
+  email_unsubscribes: 'Unsubscribed from Email Marketing',
+  sms_subscribes: 'Subscribed to Text Messaging Marketing',
+};
+
+async function metricIds(env) {
+  const all = [];
+  let path = 'metrics/?fields%5Bmetric%5D=name,integration';
+  for (let page = 0; path && page < 10; page++) {
+    const j = await klaviyo(env, path);
+    all.push(...(j.data || []));
+    const next = j.links?.next;
+    path = next ? next.replace('https://a.klaviyo.com/api/', '') : null;
+  }
+  const ids = {};
+  for (const [key, name] of Object.entries(SITE_METRICS)) {
+    const matches = all.filter((m) => m.attributes?.name === name);
+    const pick = matches.find((m) => m.attributes?.integration?.name === 'Shopify') || matches[0];
+    if (pick) ids[key] = pick.id;
+  }
+  return ids;
+}
+
+// Daily counts for one metric from startYmd (inclusive) to endYmd (exclusive), in the store's time zone.
+async function dailyCounts(env, metricId, startYmd, endYmd, tz) {
+  const j = await klaviyo(env, 'metric-aggregates/', {
+    data: {
+      type: 'metric-aggregate',
+      attributes: {
+        metric_id: metricId,
+        measurements: ['count'],
+        interval: 'day',
+        timezone: tz,
+        filter: [`greater-or-equal(datetime,${startYmd}T00:00:00)`, `less-than(datetime,${endYmd}T00:00:00)`],
+      },
+    },
+  });
+  return j.data?.attributes?.data?.[0]?.measurements?.count || [];
+}
+
+// { last: {viewed_product: n, ...}, prior: {...} } for the two digest weeks, or { skipped }.
+export async function siteWeeks(env, weeks, tz) {
+  if (!env.KLAVIYO_API_KEY) return { skipped: 'Klaviyo not connected' };
+  const ids = await metricIds(env);
+  const nextDay = (ymd) => {
+    const t = new Date(`${ymd}T00:00:00Z`);
+    t.setUTCDate(t.getUTCDate() + 1);
+    return t.toISOString().slice(0, 10);
+  };
+  const out = { last: {}, prior: {} };
+  for (const [key, id] of Object.entries(ids)) {
+    const [last, prior] = await Promise.all([
+      dailyCounts(env, id, weeks.last.start, nextDay(weeks.last.end), tz),
+      dailyCounts(env, id, weeks.prior.start, nextDay(weeks.prior.end), tz),
+    ]);
+    out.last[key] = last.reduce((a, b) => a + b, 0);
+    out.prior[key] = prior.reduce((a, b) => a + b, 0);
+  }
+  return out;
+}

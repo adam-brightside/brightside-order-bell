@@ -11,16 +11,32 @@ export const SPEND_SCHEMA = `CREATE TABLE IF NOT EXISTS ad_spend (
   impressions   INTEGER,
   clicks        INTEGER,
   updated_at    TEXT,
+  platform_purchases     INTEGER,  -- purchases the platform itself credits to the ads (e.g. Vibe's pixel)
+  platform_revenue_cents INTEGER,
+  extra         TEXT,              -- JSON of other platform metrics (e.g. households reached)
   PRIMARY KEY (platform, date, campaign_id)
 )`;
 
+// Creates the table, and adds columns added after it first shipped.
+let spendSchemaChecked = false;
+async function ensureSpendSchema(env) {
+  if (spendSchemaChecked) return;
+  await env.DB.prepare(SPEND_SCHEMA).run();
+  const { results } = await env.DB.prepare('PRAGMA table_info(ad_spend)').all();
+  for (const [col, type] of [['platform_purchases', 'INTEGER'], ['platform_revenue_cents', 'INTEGER'], ['extra', 'TEXT']]) {
+    if (!results.some((c) => c.name === col)) await env.DB.prepare(`ALTER TABLE ad_spend ADD COLUMN ${col} ${type}`).run();
+  }
+  spendSchemaChecked = true;
+}
+
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
-const COLS = 8;
+const COLS = 11;
 const BATCH = Math.floor(100 / COLS); // D1 allows up to 100 bound values per statement
 
-// Inserts or replaces spend rows: [{ date, campaign_id, campaign_name, spend (dollars), impressions, clicks }].
+// Inserts or replaces spend rows: [{ date, campaign_id, campaign_name, spend (dollars), impressions, clicks,
+// and optionally platform_purchases, platform_revenue (dollars), extra (object) }].
 export async function saveSpend(env, platform, rows) {
-  await env.DB.prepare(SPEND_SCHEMA).run();
+  await ensureSpendSchema(env);
   const now = new Date().toISOString();
   const clean = rows.map((r) => {
     if (!YMD.test(String(r.date))) throw new Error(`bad date "${r.date}" (expected YYYY-MM-DD)`);
@@ -28,16 +44,21 @@ export async function saveSpend(env, platform, rows) {
     const spend = Number(r.spend);
     if (!Number.isFinite(spend) || spend < 0) throw new Error(`bad spend "${r.spend}" for campaign ${r.campaign_id}`);
     return [platform, r.date, String(r.campaign_id), r.campaign_name ? String(r.campaign_name) : null,
-      Math.round(spend * 100), Number(r.impressions) || 0, Number(r.clicks) || 0, now];
+      Math.round(spend * 100), Number(r.impressions) || 0, Number(r.clicks) || 0, now,
+      r.platform_purchases == null ? null : Math.round(Number(r.platform_purchases) || 0),
+      r.platform_revenue == null ? null : Math.round((Number(r.platform_revenue) || 0) * 100),
+      r.extra ? JSON.stringify(r.extra) : null];
   });
   for (let i = 0; i < clean.length; i += BATCH) {
     const chunk = clean.slice(i, i + BATCH);
     await env.DB.prepare(
-      `INSERT INTO ad_spend (platform, date, campaign_id, campaign_name, spend_cents, impressions, clicks, updated_at)
-       VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
+      `INSERT INTO ad_spend (platform, date, campaign_id, campaign_name, spend_cents, impressions, clicks, updated_at,
+         platform_purchases, platform_revenue_cents, extra)
+       VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
        ON CONFLICT(platform, date, campaign_id) DO UPDATE SET campaign_name = excluded.campaign_name,
          spend_cents = excluded.spend_cents, impressions = excluded.impressions, clicks = excluded.clicks,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at, platform_purchases = excluded.platform_purchases,
+         platform_revenue_cents = excluded.platform_revenue_cents, extra = excluded.extra`,
     ).bind(...chunk.flat()).run();
   }
   return clean.length;
@@ -105,18 +126,27 @@ export function platformOf(source, medium) {
 
 // Spend per platform and campaign for a week, joined to the bell's orders for that week.
 export async function spendWeek(env, w) {
-  await env.DB.prepare(SPEND_SCHEMA).run();
+  await ensureSpendSchema(env);
   const [{ results: spend }, { results: orders }] = await Promise.all([
     env.DB.prepare(`SELECT platform, campaign_id, MAX(campaign_name) AS campaign_name, SUM(spend_cents) AS cents,
-        SUM(impressions) AS impressions, SUM(clicks) AS clicks
+        SUM(impressions) AS impressions, SUM(clicks) AS clicks,
+        SUM(platform_purchases) AS platform_purchases, SUM(platform_revenue_cents) AS platform_revenue_cents
       FROM ad_spend WHERE date BETWEEN ? AND ? GROUP BY platform, campaign_id`).bind(w.start, w.end).all(),
     env.DB.prepare(`SELECT source, medium, campaign, COUNT(*) AS n, SUM(total_cents) AS cents
       FROM orders WHERE local_date BETWEEN ? AND ? GROUP BY source, medium, campaign`).bind(w.start, w.end).all(),
   ]);
 
   const platforms = {};
-  const plat = (p) => (platforms[p] ??= { spendCents: 0, orders: 0, revenueCents: 0 });
-  for (const s of spend) plat(s.platform).spendCents += s.cents;
+  const plat = (p) => (platforms[p] ??= { spendCents: 0, orders: 0, revenueCents: 0, impressions: 0, platformPurchases: null, platformRevenueCents: null });
+  for (const s of spend) {
+    const p = plat(s.platform);
+    p.spendCents += s.cents;
+    p.impressions += s.impressions || 0;
+    if (s.platform_purchases != null) {
+      p.platformPurchases = (p.platformPurchases || 0) + s.platform_purchases;
+      p.platformRevenueCents = (p.platformRevenueCents || 0) + (s.platform_revenue_cents || 0);
+    }
+  }
 
   // A bell order matches a spend campaign when its utm_campaign is the campaign's name or ID.
   const campaigns = spend.map((s) => ({ ...s, orders: 0, revenueCents: 0 }));

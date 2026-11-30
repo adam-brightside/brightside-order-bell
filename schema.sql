@@ -16,7 +16,10 @@ CREATE TABLE IF NOT EXISTS orders (
   referrer           TEXT,
   attribution_method TEXT,
   posted             INTEGER NOT NULL DEFAULT 1, -- 0 = waiting for Shopify visit data before the bell
-  slack_ts           TEXT                        -- Slack message id, so posts can be edited
+  slack_ts           TEXT,                       -- Slack message id, so posts can be edited
+  discount_codes     TEXT,                       -- JSON array of codes used (null = not recorded)
+  discount_cents     INTEGER,                    -- total discount on the order
+  tags               TEXT                        -- Shopify order tags, comma-separated
 );
 CREATE INDEX IF NOT EXISTS idx_orders_local_date ON orders(local_date);
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at);
@@ -36,5 +39,8 @@ CREATE TABLE IF NOT EXISTS ad_spend (
   impressions   INTEGER,
   clicks        INTEGER,
   updated_at    TEXT,
+  platform_purchases     INTEGER,
+  platform_revenue_cents INTEGER,
+  extra         TEXT,
   PRIMARY KEY (platform, date, campaign_id)
 );

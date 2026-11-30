@@ -5,7 +5,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { slackApi, esc, money } from './slack.js';
 import { periodStarts, localParts, zonedTime } from './dashboard.js';
 import { syncMetaSpend, spendWeek } from './spend.js';
-import { emailWeek } from './klaviyo.js';
+import { emailWeek, siteWeeks } from './klaviyo.js';
+import { orderInsights } from './insights.js';
 
 const DIGEST_MODEL = 'claude-sonnet-5-5';
 
@@ -78,7 +79,8 @@ export async function computeDigest(env, now = new Date()) {
   // Refresh Meta spend first so this week's numbers are complete; Google and others push theirs.
   const sync = await syncMetaSpend(env, weeks.prior.start, weeks.last.end).catch((e) => ({ error: e.message }));
   if (sync.error) notes.push(`Meta spend could not be refreshed (${sync.error}); Meta figures may be incomplete.`);
-  const [spendLast, spendPrior, email, emailOrders] = await Promise.all([
+  const money_ = (cents) => money(cents, env.CURRENCY || 'USD');
+  const [spendLast, spendPrior, email, emailOrders, site, insights] = await Promise.all([
     spendWeek(env, weeks.last),
     spendWeek(env, weeks.prior),
     emailWeek(env, new Date(zonedTime(weeks.last.start, 0, tz)).toISOString(),
@@ -86,18 +88,50 @@ export async function computeDigest(env, now = new Date()) {
     env.DB.prepare(`SELECT LOWER(campaign) AS k, COUNT(*) AS n, SUM(total_cents) AS cents FROM orders
       WHERE local_date BETWEEN ? AND ? AND source = 'klaviyo' AND campaign IS NOT NULL GROUP BY k`)
       .bind(weeks.last.start, weeks.last.end).all().then((r) => new Map(r.results.map((x) => [x.k, x]))),
+    siteWeeks(env, weeks, tz).catch((e) => ({ error: e.message })),
+    orderInsights(env, weeks, { money: money_, change, pct }),
   ]);
   if (email.error) notes.push(`Klaviyo email stats could not be loaded (${email.error}).`);
+  if (site.error) notes.push(`Klaviyo site and list stats could not be loaded (${site.error}).`);
   return { weeks, last, prior, channels, campaigns, ads, spend: { last: spendLast, prior: spendPrior }, email, emailOrders,
-    notes, currency: env.CURRENCY || 'USD' };
+    site, insights, notes, currency: env.CURRENCY || 'USD' };
 }
 
 const pct = (x) => `${(Math.round(x * 1000) / 10).toFixed(1)}%`;
 const roasOf = (revenueCents, spendCents) => (spendCents ? `${(revenueCents / spendCents).toFixed(2)}x` : 'n/a');
 
+const withoutNotes = ({ insight_notes, ...rest }) => rest; // insight notes are merged into data_notes
+
+// Site funnel (product views -> cart -> checkout -> order) and list growth from Klaviyo's event counts.
+function siteFacts(site) {
+  if (!site || !site.last) return {};
+  const { last: l, prior: p } = site;
+  const rate = (a, b) => (b ? pct(a / b) : 'n/a');
+  const out = {};
+  if (l.viewed_product != null || l.added_to_cart != null) {
+    out.site_funnel = {
+      product_views: l.viewed_product ?? 'n/a', prior_week_product_views: p.viewed_product ?? 'n/a',
+      add_to_carts: l.added_to_cart ?? 'n/a', prior_week_add_to_carts: p.added_to_cart ?? 'n/a',
+      checkouts_started: l.checkout_started ?? 'n/a', prior_week_checkouts_started: p.checkout_started ?? 'n/a',
+      orders_placed: l.placed_order ?? 'n/a', prior_week_orders_placed: p.placed_order ?? 'n/a',
+      view_to_cart_rate: rate(l.added_to_cart, l.viewed_product), prior_week_view_to_cart_rate: rate(p.added_to_cart, p.viewed_product),
+      cart_to_checkout_rate: rate(l.checkout_started, l.added_to_cart), prior_week_cart_to_checkout_rate: rate(p.checkout_started, p.added_to_cart),
+      checkout_to_order_rate: rate(l.placed_order, l.checkout_started), prior_week_checkout_to_order_rate: rate(p.placed_order, p.checkout_started),
+    };
+  }
+  if (l.email_subscribes != null || l.sms_subscribes != null) {
+    out.list_growth = {
+      email_subscribes: l.email_subscribes ?? 'n/a', prior_week_email_subscribes: p.email_subscribes ?? 'n/a',
+      email_unsubscribes: l.email_unsubscribes ?? 'n/a', prior_week_email_unsubscribes: p.email_unsubscribes ?? 'n/a',
+      sms_subscribes: l.sms_subscribes ?? 'n/a', prior_week_sms_subscribes: p.sms_subscribes ?? 'n/a',
+    };
+  }
+  return out;
+}
+
 // Spend, ROAS and email sections, plus rule-based opportunities. Everything here is computed, not modelled.
 function marketingFacts(d, m) {
-  const out = { opportunities: [], data_notes: [...d.notes] };
+  const out = { opportunities: [], data_notes: [...d.notes, ...(d.insights.insight_notes || [])] };
   const { last, prior } = d.spend;
   const totalSpend = Object.values(last.platforms).reduce((n, p) => n + p.spendCents, 0);
   const priorSpend = Object.values(prior.platforms).reduce((n, p) => n + p.spendCents, 0);
@@ -111,9 +145,15 @@ function marketingFacts(d, m) {
       prior_week_mer: roasOf(d.prior.cents, priorSpend),
       platforms: Object.entries(last.platforms).filter(([, p]) => p.spendCents || p.orders).map(([name, p]) => {
         const q = prior.platforms[name] || { spendCents: 0, revenueCents: 0 };
-        return { platform: name, spend: m(p.spendCents), prior_week_spend: m(q.spendCents), spend_change: change(p.spendCents, q.spendCents),
-          bell_orders: p.orders, bell_revenue: m(p.revenueCents), roas: roasOf(p.revenueCents, p.spendCents),
+        const row = { platform: name, spend: m(p.spendCents), prior_week_spend: m(q.spendCents), spend_change: change(p.spendCents, q.spendCents),
+          impressions: p.impressions, bell_orders: p.orders, bell_revenue: m(p.revenueCents), roas: roasOf(p.revenueCents, p.spendCents),
           prior_week_roas: roasOf(q.revenueCents, q.spendCents) };
+        // The platform's own count (e.g. Vibe's pixel: purchases within 7 days of an ad view). Overlaps other channels.
+        if (p.platformPurchases != null) {
+          Object.assign(row, { platform_reported_purchases: p.platformPurchases, platform_reported_revenue: m(p.platformRevenueCents),
+            platform_reported_roas: roasOf(p.platformRevenueCents, p.spendCents) });
+        }
+        return row;
       }),
       top_campaigns_by_spend: [...last.campaigns].sort((a, b) => b.cents - a.cents).slice(0, 8).map((c) => ({
         platform: c.platform, name: c.campaign_name || c.campaign_id, spend: m(c.cents), bell_orders: c.orders,
@@ -136,7 +176,8 @@ function marketingFacts(d, m) {
       out.opportunities.push(`Tagging gap: ${n} paid order${n === 1 ? '' : 's'} carry campaign tags that match no campaign in the spend data (${gaps.slice(0, 4).map((u) => `${u.platform}: "${u.campaign}"`).join(', ')}), so their ROAS can't be credited`);
     }
     if (last.platforms.vibe?.spendCents) {
-      out.data_notes.push('Vibe is streaming TV: viewers rarely click, so its sales mostly arrive as direct or organic visits and its ROAS here understates it. Compare direct/organic orders in Vibe weeks instead.');
+      out.data_notes.push('Vibe is streaming TV: viewers rarely click, so its sales mostly arrive as direct or organic visits and its tracked ROAS understates it. '
+        + 'Vibe\'s own purchase count (people who bought within 7 days of seeing an ad) is shown alongside, but it overlaps with every other channel.');
     }
   } else {
     out.data_notes.push('No ad spend data for these weeks yet, so ROAS is not available.');
@@ -197,6 +238,8 @@ export function digestFacts(d) {
     top_campaigns: d.campaigns.map(group),
     top_ads: d.ads.map(group),
     ...marketingFacts(d, m),
+    ...siteFacts(d.site),
+    ...withoutNotes(d.insights),
   };
 }
 
@@ -222,26 +265,49 @@ export function renderNumbers(f) {
 }
 
 // The spend/ROAS, email and opportunity sections, one Slack block each (null when there's nothing to show).
+const orders = (n, what = '') => `${n} ${what}order${n === 1 ? '' : 's'}`;
+
 export function renderMarketing(f) {
   const blocks = [];
   if (f.paid_media) {
     const p = f.paid_media;
     blocks.push([
       `*Ad spend:* ${p.total_spend} (${p.spend_change} vs ${p.prior_week_total_spend}) · *MER* (all online revenue ÷ spend): ${p.mer} (vs ${p.prior_week_mer})`,
-      ...p.platforms.map((x) => `• ${esc(x.platform)}: ${x.spend} spend · ${x.bell_orders} tracked orders · ${x.bell_revenue} · *ROAS ${x.roas}* (vs ${x.prior_week_roas})`),
+      ...p.platforms.map((x) => `• ${esc(x.platform)}: ${x.spend === '$0.00' && x.bell_orders ? 'no spend data · ' : `${x.spend} spend · `}${orders(x.bell_orders, 'tracked ')} · ${x.bell_revenue} · *ROAS ${x.roas}* (vs ${x.prior_week_roas})`
+        + (x.platform_reported_purchases != null ? `\n    ${esc(x.platform)}'s own count: ${x.platform_reported_purchases} purchases · ${x.platform_reported_revenue} · ${x.platform_reported_roas}` : '')),
       '*Biggest campaigns by spend*',
-      ...p.top_campaigns_by_spend.map((c) => `• ${esc(c.name)} (${esc(c.platform)}): ${c.spend} → ${c.bell_orders} orders · ${c.bell_revenue} · ROAS ${c.roas}`),
+      ...p.top_campaigns_by_spend.map((c) => `• ${esc(c.name)} (${esc(c.platform)}): ${c.spend} → ${orders(c.bell_orders)} · ${c.bell_revenue} · ROAS ${c.roas}`),
     ].join('\n'));
   }
   if (f.email) {
     blocks.push([
       '*Email campaigns last week*',
       ...(f.email.campaigns.length
-        ? f.email.campaigns.map((c) => `• ${esc(c.name)}: ${c.recipients} sent · ${c.open_rate} opened · ${c.click_rate} clicked · ${c.bell_orders} tracked orders (${c.bell_revenue}) · Klaviyo credits ${c.klaviyo_orders} (${c.klaviyo_revenue})`)
+        ? f.email.campaigns.map((c) => `• ${esc(c.name)}: ${c.recipients} sent · ${c.open_rate} opened · ${c.click_rate} clicked · ${orders(c.bell_orders, 'tracked ')} (${c.bell_revenue}) · Klaviyo credits ${c.klaviyo_orders} (${c.klaviyo_revenue})`)
         : ['• _no campaigns sent_']),
       ...(f.email.top_flows.length ? ['*Top flows*', ...f.email.top_flows.map((x) => `• ${esc(x.name)}: ${x.recipients} sent · ${x.click_rate} clicked · Klaviyo credits ${x.klaviyo_orders} (${x.klaviyo_revenue})`)] : []),
     ].join('\n'));
   }
+  if (f.site_funnel || f.list_growth) {
+    const s = f.site_funnel;
+    const g = f.list_growth;
+    blocks.push([
+      ...(s ? ['*Site funnel* (Klaviyo events)',
+        `• Product views ${s.product_views} → add to cart ${s.add_to_carts} (${s.view_to_cart_rate}) → checkout ${s.checkouts_started} (${s.cart_to_checkout_rate}) → orders ${s.orders_placed} (${s.checkout_to_order_rate})`,
+        `• Week before: ${s.prior_week_product_views} → ${s.prior_week_add_to_carts} (${s.prior_week_view_to_cart_rate}) → ${s.prior_week_checkouts_started} (${s.prior_week_cart_to_checkout_rate}) → ${s.prior_week_orders_placed} (${s.prior_week_checkout_to_order_rate})`] : []),
+      ...(g ? [`*List growth:* email +${g.email_subscribes} / -${g.email_unsubscribes} (week before +${g.prior_week_email_subscribes} / -${g.prior_week_email_unsubscribes}) · SMS +${g.sms_subscribes} (week before +${g.prior_week_sms_subscribes})`] : []),
+    ].join('\n'));
+  }
+  const lines = [];
+  if (f.product_mix?.length) lines.push('*Products (units)*', ...f.product_mix.map((x) => `• ${esc(x.product)}: ${x.units} (${x.units_change})`));
+  if (f.subscriptions) lines.push(`*Subscription-tagged orders:* ${f.subscriptions.subscription_tagged_orders} of ${f.subscriptions.orders_with_data} (${f.subscriptions.share}) · ${f.subscriptions.revenue}`);
+  if (f.discounts) {
+    lines.push(`*Discount codes:* used on ${f.discounts.orders_with_a_code} of ${f.discounts.orders_with_data} orders (${f.discounts.share_with_a_code})`,
+      ...f.discounts.top_codes.map((c) => `• ${esc(c.code)}: ${orders(c.orders)} · ${c.order_revenue}`));
+  }
+  if (f.top_landing_pages?.length) lines.push('*Top landing pages*', ...f.top_landing_pages.map((x) => `• ${esc(x.page)}: ${orders(x.orders)} (${x.orders_change}) · ${x.revenue}`));
+  if (f.orders_by_weekday) lines.push(`*Orders by day:* ${f.orders_by_weekday.map((x) => `${x.day} ${x.orders}`).join(' · ')}`);
+  if (lines.length) blocks.push(lines.join('\n'));
   if (f.opportunities.length) blocks.push(['*Worth a look*', ...f.opportunities.map((o) => `• ${esc(o)}`)].join('\n'));
   return blocks;
 }
@@ -259,6 +325,8 @@ Rules:
 - Use only numbers that appear in the JSON, written exactly as they appear there. Never calculate, estimate, round or invent a number, percentage, total or difference.
 - If there were few orders, say the week is too small to read much into.
 - Respect data_notes: don't judge a channel the data can't measure fairly (for example streaming TV).
+- "platform_reported_*" figures are the ad platform's own claims and overlap with other channels: never add them to store revenue.
+- The JSON may also include product mix, discount codes, subscription-tagged orders, landing pages, timing, a site funnel and list growth. Use whichever tells the clearest story; you don't need to mention every section.
 - Plain text. Start each bullet with "• ". No title, no bold, no intro or sign-off.`;
 
 // Commentary text from Claude. Throws if the call fails or returns nothing usable.
