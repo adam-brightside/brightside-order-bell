@@ -20,7 +20,7 @@ DASHBOARD_MODE      = "canvas"                    # canvas (channel tab) | messa
 CURRENCY            = "USD"
 POST_MAX_WAIT_MINUTES = "10"                      # max minutes to hold the bell waiting for Shopify visit data
 SHEETS_WEBHOOK_URL  = "https://script.google.com/macros/s/AKfycbwWRL0bSdz4rRAbiBXaDX0uQMjwMDUoI3SmR8503rmVX9Hfe3doctrBrSJOJl0F9Dib/exec"                          # Apps Script web app URL (ends in /exec)
-DIGEST_CHANNEL_ID   = ""                          # Slack channel for the Monday digest and alerts (blank = both off)
+DIGEST_CHANNEL_ID   = "C0CMZE7FGE9"                        # Slack channel for the Monday digest and alerts (blank = both off)
 NO_ORDER_ALERT_HOURS = "12"                       # waking hours (7am-11pm) without an order before an alert
 # ALERT_CHANNEL_ID  = ""                          # optional: send alerts to a different channel than the digest
 
