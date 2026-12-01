@@ -97,3 +97,20 @@ test('a rejected request logs why, without the secret', { skip }, async () => {
   assert.match(logged.join('\n'), /\/bell rejected: signature does not match/);
   assert.ok(!logged.join('').includes(SIGNING));
 });
+
+test('/bell brief shows, sets, adds to and clears the business brief', { skip }, async () => {
+  const w = await bellWorld();
+  assert.match((await slash(w, 'brief')).later, /Current business brief:\n\n\(empty\)/);
+  assert.match((await slash(w, 'brief set Gross margin is 55% on a 12-pack.')).later, /Brief updated\.\n\nGross margin is 55% on a 12-pack\./);
+  assert.match((await slash(w, 'brief add Target CAC: $40.')).later, /Gross margin is 55% on a 12-pack\.\nTarget CAC: \$40\./);
+  assert.match((await slash(w, 'Brief')).later, /Current business brief:\n\nGross margin is 55% on a 12-pack\.\nTarget CAC: \$40\./, 'case kept, command name case-insensitive');
+  assert.match((await slash(w, 'brief clear')).later, /Brief cleared\.\n\n\(empty\)/);
+  assert.match((await slash(w, 'brief please remember this')).now, /Use `\/bell brief`/);
+  assert.match((await slash(w, 'brief set')).later, /Nothing to set/);
+  assert.match((await slash(w, `brief set ${'x'.repeat(4001)}`)).later, /can hold 4000 characters/);
+});
+
+test('/bell ask needs a question', { skip }, async () => {
+  const w = await bellWorld();
+  assert.match((await slash(w, 'ask')).now, /Ask something after it/);
+});

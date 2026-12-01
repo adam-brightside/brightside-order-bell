@@ -8,6 +8,7 @@ import { syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek, siteWeeks } from './klaviyo.js';
 import { orderInsights } from './insights.js';
 import { buyerFacts } from './outersignal.js';
+import { getBrief } from './brief.js';
 
 const DIGEST_MODEL = 'claude-sonnet-5-5';
 
@@ -358,11 +359,16 @@ What the JSON can hold (a section is missing when its source isn't connected):
 - buyers (OuterSignal): new vs returning customers overall and by channel, and the buyer mix. It covers only profiled orders.
 - product_mix, discounts, subscriptions, top_landing_pages, orders_by_weekday, orders_by_time_of_day
 - opportunities: flags from fixed rules. data_notes: gaps and caveats in the data.
+- business_brief: facts from the team that the data can't show (margins, targets, budget, priorities, sales on other channels such as Amazon). Treat it as true but possibly out of date. Use it to judge whether results are good enough, not just whether they went up or down, comparing only figures that are actually written in it or in the data.
+- last_week_recommendations: what you recommended last week, if anything.
 
-Write for a founder who isn't a data analyst: plain, direct language. Use exactly these four sections, each starting with its heading alone on a line, in Slack bold:
+Write for a founder who isn't a data analyst: plain, direct language. Use these sections, each starting with its heading alone on a line, in Slack bold:
 
 *What happened*
 Two to four sentences: the headline for the week, and how it compares with the trend.
+
+*Last week's advice*
+Only when last_week_recommendations is present: one bullet per recommendation saying what this week's numbers show about it (followed and worked, followed with no clear effect, not visible in the data). Don't assume an action was taken unless the numbers show it.
 
 *What's driving it*
 Three to six bullets starting with "• ", each tying a movement to its most likely cause in the data (a channel, campaign or ad, email, product, offer, funnel step, or who bought). Say "likely" or "possibly": you only see these numbers, not the business.
@@ -410,6 +416,27 @@ export function unverifiedNumbers(commentary, facts) {
 
 const digestChannel = (env) => env.DIGEST_CHANNEL_ID || '';
 
+// Each week's analysis, kept so the next one can follow up on its recommendations (and for /bell ask).
+const HISTORY_SCHEMA = `CREATE TABLE IF NOT EXISTS digest_history (
+  week_start TEXT PRIMARY KEY, posted_at TEXT, facts TEXT, commentary TEXT
+)`;
+
+async function saveAnalysis(env, weekStart, facts, commentary) {
+  await env.DB.prepare(HISTORY_SCHEMA).run();
+  await env.DB.prepare(`INSERT INTO digest_history (week_start, posted_at, facts, commentary) VALUES (?, ?, ?, ?)
+    ON CONFLICT(week_start) DO UPDATE SET posted_at = excluded.posted_at, facts = excluded.facts, commentary = excluded.commentary`)
+    .bind(weekStart, new Date().toISOString(), JSON.stringify(facts), commentary).run();
+}
+
+// The Recommendations section of the analysis for the week starting weekStart (the whole text if it has no such heading).
+export async function lastAdvice(env, weekStart) {
+  await env.DB.prepare(HISTORY_SCHEMA).run();
+  const row = await env.DB.prepare('SELECT commentary FROM digest_history WHERE week_start = ?').bind(weekStart).first();
+  if (!row?.commentary) return null;
+  const m = /\*Recommendations\*\s*\n([\s\S]*?)(?=\n\s*\*[^*\n]+\*\s*\n|$)/.exec(row.commentary);
+  return (m ? m[1] : row.commentary).trim() || null;
+}
+
 // Slack section blocks hold up to 3000 characters: split long text at paragraph breaks (or hard, as a last resort).
 export function splitForSlack(text, max = 2900) {
   const parts = [];
@@ -429,13 +456,19 @@ export function splitForSlack(text, max = 2900) {
 export async function sendWeeklyDigest(env, now = new Date()) {
   const channel = digestChannel(env);
   if (!channel) throw new Error('DIGEST_CHANNEL_ID is not set — add it in wrangler.toml');
-  const facts = digestFacts(await computeDigest(env, now));
+  const digest = await computeDigest(env, now);
+  const facts = digestFacts(digest);
+  // What the analyst reads: the computed facts plus the team's brief and its own advice from the week before.
+  const previous = await lastAdvice(env, digest.weeks.prior.start);
+  const brief = await getBrief(env);
+  const analystInput = { ...facts, ...(brief ? { business_brief: brief } : {}), ...(previous ? { last_week_recommendations: previous } : {}) };
 
   let commentary;
   let commentaryNote = null;
   try {
-    commentary = await fetchCommentary(env, facts);
-    const bad = unverifiedNumbers(commentary, facts);
+    commentary = await fetchCommentary(env, analystInput);
+    await saveAnalysis(env, digest.weeks.last.start, analystInput, commentary);
+    const bad = unverifiedNumbers(commentary, analystInput);
     if (bad.length) commentaryNote = `:warning: Check these: ${bad.join(', ')} ${bad.length === 1 ? 'is' : 'are'} not in the numbers above.`;
   } catch (e) {
     console.error('Digest commentary failed:', e.message);

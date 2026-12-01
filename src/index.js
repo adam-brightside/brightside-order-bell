@@ -13,6 +13,7 @@ import { emailWeek } from './klaviyo.js';
 import { syncVibeSpend, vibeConnected } from './vibe.js';
 import { handleOuterSignalWebhook, profilesCheck } from './outersignal.js';
 import { handleSlashCommand, runSlashQueue } from './slash.js';
+import { handleBrief } from './brief.js';
 import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
@@ -131,6 +132,10 @@ const worker = {
             r.commentary ? 'AI commentary: included.' : 'AI commentary: FAILED (numbers were posted anyway).',
             r.note ? `Note: ${r.note}` : '',
           ].filter(Boolean).join('\n'));
+        }
+        if (url.pathname === '/admin/brief') {
+          // Shows or edits the business brief the analyst reads (JSON body { action, text }; none = show).
+          return await handleBrief(request, env);
         }
         if (url.pathname === '/admin/profiles-check') {
           // Read-only: whether OuterSignal profiles are arriving and matching orders.
@@ -292,8 +297,9 @@ async function processOrder(order, env, { isTest = false } = {}) {
 }
 
 // Runs an admin route internally, as if called with the admin key (for /bell).
-const runAdminAs = (env, ctx) => (path) => worker.fetch(
-  new Request(`https://bell${path}`, { method: 'POST', headers: { 'x-admin-key': env.ADMIN_KEY || '' } }), env, ctx);
+const runAdminAs = (env, ctx) => (path, body = null) => worker.fetch(new Request(`https://bell${path}`, {
+  method: 'POST', body, headers: { 'x-admin-key': env.ADMIN_KEY || '', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+}), env, ctx);
 
 const daysAgo = (env, n) => ymdIn(new Date(Date.now() - n * 86400000), env.STORE_TIMEZONE || 'America/New_York');
 

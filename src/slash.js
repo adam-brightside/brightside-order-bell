@@ -16,11 +16,22 @@ const COMMANDS = {
   refresh: { path: '/admin/refresh', about: 'rebuild the orders canvas' },
   test: { path: '/admin/test', about: 'post a [TEST] order to the orders channel' },
   syncsheet: { path: '/admin/sync-sheet', slow: true, about: 'resend every order to the Google Sheet' },
+  brief: { path: '/admin/brief', text: 'brief', about: 'show the business brief the analyst uses; `/bell brief set …`, `/bell brief add …`, `/bell brief clear`' },
+  ask: { path: '/admin/ask', text: 'question', slow: true, about: 'ask the analyst anything about the data — `/bell ask why did Meta drop last week?`' },
 };
+
+// The JSON body sent to a free-text command's admin route.
+function textBody(name, rest) {
+  if (name === 'brief') {
+    const [, action, text = ''] = /^(set|add|clear)\b\s*([\s\S]*)$/i.exec(rest) || [];
+    return rest && !action ? null : { action: action?.toLowerCase(), text };
+  }
+  return { question: rest };
+}
 
 export function helpText() {
   return ['*/bell commands* (results are visible only to you):',
-    ...Object.entries(COMMANDS).map(([name, c]) => `• \`/bell ${name}${c.arg ? ` [${c.arg}]` : ''}\` — ${c.about}`)].join('\n');
+    ...Object.entries(COMMANDS).map(([name, c]) => `• \`/bell ${name}${c.arg ? ` [${c.arg}]` : ''}${c.text === 'question' ? ' <question>' : ''}\` — ${c.about}`)].join('\n');
 }
 
 // Returns null when the request is genuinely from Slack, else the reason it was rejected (logged, never the secret).
@@ -55,30 +66,41 @@ export async function handleSlashCommand(request, env, ctx, runAdmin) {
       ? "Sorry, you're not on the list of people who can run /bell commands."
       : `/bell is not switched on yet: add your Slack member ID (${form.get('user_id')}) to SLACK_COMMAND_USERS.`);
   }
-  const [name = 'help', arg] = String(form.get('text') || '').trim().toLowerCase().replace(/[-_]/g, '').split(/\s+/);
+  const input = String(form.get('text') || '').trim();
+  const [, word = 'help', rest = ''] = /^(\S*)\s*([\s\S]*)$/.exec(input);
+  const name = word.toLowerCase().replace(/[-_]/g, '') || 'help';
+  const arg = rest.trim();
   const cmd = COMMANDS[name];
   if (!cmd || !cmd.path) return ephemeral(cmd ? helpText() : `I don't know \`${name}\`.\n${helpText()}`);
-  if (arg && !(cmd.arg && /^\d{1,3}$/.test(arg))) return ephemeral(`\`/bell ${name}\` ${cmd.arg ? `takes a number of ${cmd.arg}` : "doesn't take anything after it"}.`);
+  let body = null;
+  if (cmd.text) {
+    body = textBody(name, arg);
+    if (!body) return ephemeral('Use `/bell brief`, `/bell brief set <text>`, `/bell brief add <text>` or `/bell brief clear`.');
+    if (cmd.text === 'question' && !arg) return ephemeral('Ask something after it, e.g. `/bell ask which ads brought new customers last week?`');
+  } else if (arg && !(cmd.arg && /^\d{1,3}$/.test(arg))) {
+    return ephemeral(`\`/bell ${name}\` ${cmd.arg ? `takes a number of ${cmd.arg}` : "doesn't take anything after it"}.`);
+  }
 
   const path = `${cmd.path}${cmd.arg && arg ? `?${cmd.arg}=${arg}` : ''}`;
-  const label = `/bell ${name}${arg ? ` ${arg}` : ''}`;
+  const label = `/bell ${name}${arg ? ` ${arg.length > 80 ? `${arg.slice(0, 77)}…` : arg}` : ''}`;
+  const bodyJson = body ? JSON.stringify(body) : null;
   const responseUrl = form.get('response_url');
   // Work that can outlast the ~30 seconds a Worker may keep running after answering Slack goes to a
   // queue the every-minute cron job runs (it has minutes), and replies to the same response_url.
   if (cmd.slow) {
-    await env.DB.prepare(QUEUE_SCHEMA).run();
-    await env.DB.prepare('INSERT INTO slash_queue (path, label, response_url, created_at) VALUES (?, ?, ?, ?)')
-      .bind(path, label, responseUrl, new Date().toISOString()).run();
+    await ensureQueue(env);
+    await env.DB.prepare('INSERT INTO slash_queue (path, label, response_url, created_at, body) VALUES (?, ?, ?, ?, ?)')
+      .bind(path, label, responseUrl, new Date().toISOString(), bodyJson).run();
     return ephemeral(`Queued \`${label}\`: the result will appear here within about a minute.`);
   }
-  ctx.waitUntil(runAndReply(path, label, responseUrl, runAdmin));
+  ctx.waitUntil(runAndReply(path, label, responseUrl, runAdmin, bodyJson));
   return ephemeral(`Running \`${label}\`…`);
 }
 
-async function runAndReply(path, label, responseUrl, runAdmin) {
+async function runAndReply(path, label, responseUrl, runAdmin, body = null) {
   let text;
   try {
-    const res = await runAdmin(path);
+    const res = await runAdmin(path, body);
     text = (await res.text()).trim() || `(no output, status ${res.status})`;
   } catch (e) {
     text = `ERROR: ${e.message}`;
@@ -91,18 +113,27 @@ async function runAndReply(path, label, responseUrl, runAdmin) {
 }
 
 const QUEUE_SCHEMA = `CREATE TABLE IF NOT EXISTS slash_queue (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, label TEXT, response_url TEXT NOT NULL, created_at TEXT NOT NULL
+  id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, label TEXT, response_url TEXT NOT NULL, created_at TEXT NOT NULL, body TEXT
 )`;
+
+let queueChecked = false;
+async function ensureQueue(env) {
+  await env.DB.prepare(QUEUE_SCHEMA).run();
+  if (queueChecked) return;
+  const { results } = await env.DB.prepare('PRAGMA table_info(slash_queue)').all();
+  if (!results.some((c) => c.name === 'body')) await env.DB.prepare('ALTER TABLE slash_queue ADD COLUMN body TEXT').run();
+  queueChecked = true;
+}
 
 // Every minute: run queued slow commands, oldest first. Each is taken off the queue before it runs, so a
 // failure is reported once rather than retried. Slack's response_url lasts 30 minutes; older entries are dropped.
 export async function runSlashQueue(env, runAdmin) {
-  await env.DB.prepare(QUEUE_SCHEMA).run();
+  await ensureQueue(env);
   const { results } = await env.DB.prepare('SELECT * FROM slash_queue ORDER BY id LIMIT 3').all();
   for (const job of results) {
     const claimed = await env.DB.prepare('DELETE FROM slash_queue WHERE id = ?').bind(job.id).run();
     if (!claimed.meta.changes) continue; // another run took it
     if (Date.now() - Date.parse(job.created_at) > 25 * 60000) continue;
-    await runAndReply(job.path, job.label, job.response_url, runAdmin);
+    await runAndReply(job.path, job.label, job.response_url, runAdmin, job.body);
   }
 }

@@ -177,3 +177,25 @@ test('numbered-list markers are not mistaken for figures', async () => {
   const { unverifiedNumbers } = await import('../src/digest.js');
   assert.deepEqual(unverifiedNumbers('1. Pause the ad\n2) Resend the email with 25 clicks', { clicks: 25 }), []);
 });
+
+test('the analyst reads the business brief, and numbers quoted from it are not flagged', { skip }, async () => {
+  const w = await digestWorld();
+  w.db.raw.prepare("INSERT INTO meta (key, value) VALUES ('business_brief', 'Break-even ROAS is 1.8x. We also sell on Amazon.')").run();
+  w.anthropic.reply = '*What happened*\nBelow the 1.8x break-even.';
+  await w.admin('/admin/digest-now');
+  const input = JSON.parse(w.anthropic.requests[0].body.messages[0].content);
+  assert.equal(input.business_brief, 'Break-even ROAS is 1.8x. We also sell on Amazon.');
+  assert.doesNotMatch(JSON.stringify(w.slackPosts[0].blocks), /Check these/);
+});
+
+test("next Monday's analysis gets last week's recommendations to follow up on", { skip }, async () => {
+  const w = await digestWorld();
+  w.anthropic.reply = "*What happened*\nA week.\n\n*Recommendations*\n• Pause Prospecting-Test.\n• Resend the BOGO email.\n\n*Watch next week*\n• Meta ROAS.";
+  const { sendWeeklyDigest } = await import('../src/digest.js');
+  await sendWeeklyDigest(w.env, new Date('2026-11-30T13:00:00Z')); // analyses Nov 23–29
+  assert.equal(JSON.parse(w.anthropic.requests[0].body.messages[0].content).last_week_recommendations, undefined, 'nothing to follow up yet');
+  await sendWeeklyDigest(w.env, new Date('2026-12-07T13:00:00Z')); // analyses Nov 30–Dec 6
+  const input = JSON.parse(w.anthropic.requests[1].body.messages[0].content);
+  assert.equal(input.last_week_recommendations, '• Pause Prospecting-Test.\n• Resend the BOGO email.');
+  assert.match(w.anthropic.requests[1].body.system, /\*Last week's advice\*/);
+});
