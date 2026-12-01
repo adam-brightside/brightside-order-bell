@@ -308,10 +308,13 @@ async function spendCheck(env) {
   lines.push(`Spend stored for ${since} to ${until}:`);
   if (!platforms.length) lines.push('  none yet');
   for (const [name, p] of platforms) {
-    lines.push(`  ${name}: $${(p.spendCents / 100).toFixed(2)} spend, ${p.orders} tracked orders, $${(p.revenueCents / 100).toFixed(2)} revenue`
+    lines.push(`  ${name}: ${p.spendCents ? `$${(p.spendCents / 100).toFixed(2)} spend` : 'no spend data yet'}, ${p.orders} tracked orders, $${(p.revenueCents / 100).toFixed(2)} revenue`
       + (p.platformPurchases != null ? `; ${name} itself reports ${p.platformPurchases} purchases, $${(p.platformRevenueCents / 100).toFixed(2)}` : ''));
   }
-  for (const u of w.untagged.slice(0, 10)) lines.push(`  tagging gap: ${u.platform} orders tagged "${u.campaign}" match no campaign in the spend data`);
+  // Gaps only mean something once that platform's spend is in: until then every campaign is unmatched.
+  for (const u of w.untagged.filter((x) => w.platforms[x.platform]?.spendCents).slice(0, 10)) {
+    lines.push(`  tagging gap: ${u.platform} orders tagged "${u.campaign}" match no campaign in the spend data`);
+  }
   const email = await emailWeek(env, new Date(Date.now() - 7 * 86400000).toISOString(), new Date().toISOString())
     .catch((e) => ({ error: e.message }));
   lines.push(`Klaviyo: ${email.error ? `FAILED: ${email.error}` : email.skipped || `connected, ${email.campaigns.length} campaigns and ${email.flows.length} flows sent in the last 7 days`}`);

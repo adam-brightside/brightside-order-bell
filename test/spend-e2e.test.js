@@ -165,3 +165,16 @@ test('/admin/spend-check reports each connection', { skip }, async () => {
   assert.match(report, /Klaviyo: connected, 2 campaigns and 1 flows/);
   assert.match(report, /INGEST_KEY is set/);
 });
+
+test('/admin/spend-check lists tagging gaps only for platforms with spend', { skip }, async () => {
+  const w = await createWorld();
+  const day = new Date().toISOString().slice(0, 10);
+  w.insertOrder({ id: 1, createdAt: new Date().toISOString(), localDate: day, source: 'meta', medium: 'paid-social', campaign: 'X' });
+  let report = await w.admin('/admin/spend-check');
+  assert.match(report, /meta: no spend data yet, 1 tracked orders/);
+  assert.doesNotMatch(report, /tagging gap/);
+  w.env.INGEST_KEY = 'k';
+  await w.ingest({ platform: 'meta', rows: [{ date: day, campaign_id: '1', campaign_name: 'Y', spend: 5 }] });
+  report = await w.admin('/admin/spend-check');
+  assert.match(report, /tagging gap: meta orders tagged "X"/);
+});
