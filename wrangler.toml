@@ -1,6 +1,9 @@
 name = "brightside-order-bell"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
+# Keep variables set in the Cloudflare dashboard when deploying from GitHub. Without this, every deploy
+# wipes dashboard "Text" variables that aren't listed below (credentials belong in Secrets regardless).
+keep_vars = true
 
 [[d1_databases]]
 binding = "DB"
