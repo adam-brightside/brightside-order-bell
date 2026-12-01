@@ -81,11 +81,18 @@ test('/bell ask: queued, queries the data, answers in plain Slack text', { skip 
   const toolResult = second.messages.at(-1).content[0];
   assert.equal(toolResult.tool_use_id, 'tu_1');
   assert.deepEqual(JSON.parse(toolResult.content).rows, [{ orders: 2, revenue: 105.72 }]);
-
   const reply = w.slashReplies.at(-1);
   assert.equal(reply.response_type, 'ephemeral');
   assert.equal(reply.blocks[1].text.text, 'Meta brought *2 orders* worth $105.72.\n• Against your $40 target, that is worth checking.');
   assert.doesNotMatch(JSON.stringify(reply), /Check these/);
+});
+
+test('money in query results arrives as dollars, never cents', async () => {
+  const { inDollars } = await import('../src/ask.js');
+  assert.deepEqual(inDollars({ name: '#1', total_cents: 4674, revenue_cents: 843238, spend: 5, orders: 2 }),
+    { name: '#1', total: '$46.74', revenue: '$8,432.38', spend: 5, orders: 2 });
+  assert.deepEqual(inDollars({ platform_revenue_cents: null }), { platform_revenue_cents: null }, 'nulls left alone');
+  assert.deepEqual(inDollars({ cents: 12 }), { cents: 12 }, 'a bare "cents" column has no name to keep');
 });
 
 test('/bell ask flags numbers that no lookup returned', { skip }, async () => {
@@ -104,4 +111,15 @@ test('/bell ask: a blocked query is reported back to the analyst, not run', { sk
   const toolResult = JSON.parse(w.anthropic.requests[1].body.messages.at(-1).content[0].content);
   assert.match(toolResult.error, /not available/);
   assert.doesNotMatch(JSON.stringify(w.anthropic.requests[1].body), /shopify_token":"|"token"/);
+});
+
+test('/bell ask: SQL money comes back formatted, and the analyst is told to write dollars', { skip }, async () => {
+  const w = await askWorld();
+  scriptedClaude(w, "SELECT SUM(total_cents) AS revenue_cents, COUNT(*) AS orders FROM orders", 'Revenue was $130.22.');
+  await slash(w, 'ask total revenue?');
+  await w.tick();
+  const [first, second] = w.anthropic.requests.map((r) => r.body);
+  assert.match(first.system, /never as a number of cents/);
+  assert.deepEqual(JSON.parse(second.messages.at(-1).content[0].content).rows, [{ revenue: '$130.22', orders: 3 }]);
+  assert.doesNotMatch(JSON.stringify(w.slashReplies.at(-1)), /Check these/);
 });

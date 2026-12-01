@@ -6,6 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { getBrief, changeBrief } from './brief.js';
 import { unverifiedNumbers } from './digest.js';
 import { localYmd } from './dashboard.js';
+import { money } from './slack.js';
 
 const ASK_MODEL = 'claude-sonnet-5-5';
 const MAX_TURNS = 10;
@@ -19,7 +20,8 @@ Data you can query with query_data (read-only SQL, SQLite dialect):
 - ad_spend: platform ('meta', 'google' or 'vibe'), date (YYYY-MM-DD), campaign_id, campaign_name, spend_cents, impressions, clicks, platform_purchases and platform_revenue_cents (the platform's own claims, which overlap other channels), extra (JSON).
 - order_profiles: OuterSignal profile per order: order_name (joins orders.name), age, gender, state, country, persona, occupation, order_count (1 = a new customer), total_spent_cents. Covers only some orders.
 - digest_history: week_start, facts (the JSON the weekly digest used), commentary (the analysis posted that week).
-Money columns are in cents. To compare, total or divide numbers, do it in SQL (SUM, ROUND, ...) and quote the result.
+Money columns are stored in cents, but query results come back in dollars: any result column whose name ends in _cents is returned as a dollar amount like "$1,234.56" under the same name without _cents. So name every money result you compute with an _cents suffix (for example SUM(total_cents) AS revenue_cents) and it will arrive formatted. Do totals, comparisons and ratios in SQL (SUM, ROUND, ...) and quote the result as returned.
+Always write money as dollars and cents, like $1,234.56; never as a number of cents.
 
 get_weekly_digest returns a stored weekly digest (its numbers and analysis), the latest if you don't give week_start.
 
@@ -51,6 +53,17 @@ const TOOLS = [
     },
   },
 ];
+
+// A result row with every *_cents column turned into a formatted dollar amount ("total_cents": 4674 -> "total": "$46.74").
+export function inDollars(row, env = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(row)) {
+    const m = /^(.*?)_?cents$/i.exec(k);
+    if (m && m[1] && typeof v === 'number') out[m[1]] = money(Math.round(v), env.CURRENCY || 'USD');
+    else out[k] = v;
+  }
+  return out;
+}
 
 // Earlier thread turns as alternating user/assistant messages, starting with a user turn.
 function threadMessages(history) {
@@ -136,7 +149,7 @@ async function runTool(env, name, input, { runAdmin } = {}) {
   if (name === 'query_data') {
     try {
       const { results } = await env.DB.prepare(checkSql(input.sql)).all();
-      return JSON.stringify({ rows: results, row_count: results.length, truncated: results.length === ROW_LIMIT });
+      return JSON.stringify({ rows: results.map((r) => inDollars(r, env)), row_count: results.length, truncated: results.length === ROW_LIMIT });
     } catch (e) {
       return JSON.stringify({ error: e.message });
     }
