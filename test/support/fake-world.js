@@ -42,7 +42,7 @@ export async function createWorld() {
     shopifyOrders: [], // what Shopify's orders query returns, as webhook-style orders (see order())
     // Fake Anthropic Messages API: `reply` is the text Claude returns, or a function returning a Response
     // Fake Meta Marketing API insights rows ({ date_start, campaign_id, campaign_name, spend, ... }), or error
-    meta: { rows: [], error: null, requests: [] },
+    meta: { rows: [], adRows: [], error: null, requests: [] }, // adRows: what level=ad insights return
     // Fake Klaviyo reporting: values-report results per kind, and names by ID
     klaviyo: { campaign: [], flow: [], names: {}, requests: [], error: null,
       metrics: [], // [{ id, name, integration }] for the metrics list
@@ -108,6 +108,10 @@ export async function createWorld() {
     if (url.startsWith('https://graph.facebook.com/')) {
       w.meta.requests.push(url);
       if (w.meta.error) return json({ error: { message: w.meta.error } }, 400);
+      if (new URL(url).searchParams.get('level') === 'ad') {
+        const { since } = JSON.parse(new URL(url).searchParams.get('time_range'));
+        return json({ data: w.meta.adRows.filter((r) => !r.week || r.week === since) });
+      }
       return json({ data: w.meta.rows });
     }
     if (url.startsWith('https://a.klaviyo.com/api/')) {

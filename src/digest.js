@@ -9,6 +9,7 @@ import { emailWeek, siteWeeks } from './klaviyo.js';
 import { orderInsights } from './insights.js';
 import { buyerFacts } from './outersignal.js';
 import { getBrief } from './brief.js';
+import { metaAdFacts } from './meta-ads.js';
 
 const DIGEST_MODEL = 'claude-sonnet-5-5';
 
@@ -82,7 +83,7 @@ export async function computeDigest(env, now = new Date()) {
   const sync = await syncMetaSpend(env, weeks.prior.start, weeks.last.end).catch((e) => ({ error: e.message }));
   if (sync.error) notes.push(`Meta spend could not be refreshed (${sync.error}); Meta figures may be incomplete.`);
   const money_ = (cents) => money(cents, env.CURRENCY || 'USD');
-  const [spendLast, spendPrior, email, emailOrders, site, insights, buyers] = await Promise.all([
+  const [spendLast, spendPrior, email, emailOrders, site, insights, buyers, metaAds] = await Promise.all([
     spendWeek(env, weeks.last),
     spendWeek(env, weeks.prior),
     emailWeek(env, new Date(zonedTime(weeks.last.start, 0, tz)).toISOString(),
@@ -93,12 +94,14 @@ export async function computeDigest(env, now = new Date()) {
     siteWeeks(env, weeks, tz).catch((e) => ({ error: e.message })),
     orderInsights(env, weeks, { money: money_, change, pct }),
     buyerFacts(env, weeks, { money: money_, pct }),
+    metaAdFacts(env, weeks, { money: money_, change, pct }).catch((e) => ({ error: e.message })),
   ]);
+  if (metaAds.error) notes.push(`Meta ad-level detail could not be loaded (${metaAds.error}).`);
   if (email.error) notes.push(`Klaviyo email stats could not be loaded (${email.error}).`);
   if (site.error) notes.push(`Klaviyo site and list stats could not be loaded (${site.error}).`);
   const trend = await weeklyTrend(env, weeks);
   return { weeks, last, prior, channels, campaigns, ads, spend: { last: spendLast, prior: spendPrior }, email, emailOrders,
-    site, insights, buyers, trend, notes, currency: env.CURRENCY || 'USD' };
+    site, insights, buyers, metaAds: metaAds.error ? {} : metaAds, trend, notes, currency: env.CURRENCY || 'USD' };
 }
 
 const TREND_WEEKS = 6;
@@ -222,7 +225,7 @@ function marketingFacts(d, m) {
       else if (c.recipients >= 500 && parseFloat(c.click_rate) < 0.5) out.opportunities.push(`Low clicks: "${c.name}" reached ${c.recipients} people and ${c.click_rate} clicked`);
     }
   }
-  out.opportunities = out.opportunities.slice(0, 8);
+  out.opportunities = [...out.opportunities, ...(d.metaAds.meta_ad_flags || [])].slice(0, 10);
   return out;
 }
 
@@ -261,6 +264,7 @@ export function digestFacts(d) {
     ...siteFacts(d.site),
     ...withoutNotes(d.insights),
     ...d.buyers,
+    ...(d.metaAds.meta_ads ? { meta_ads: d.metaAds.meta_ads, meta_ads_covered: d.metaAds.meta_ads_covered } : {}),
     weeks_in_trend: d.trend.length,
     weekly_trend: d.trend.map((t) => ({
       week_of: fmtDay(t.start), orders: t.orders, revenue: m(t.cents),
@@ -345,6 +349,11 @@ export function renderMarketing(f) {
   if (f.top_landing_pages?.length) lines.push('*Top landing pages*', ...f.top_landing_pages.map((x) => `• ${esc(x.page)}: ${orders(x.orders)} (${x.orders_change}) · ${x.revenue}`));
   if (f.orders_by_weekday) lines.push(`*Orders by day:* ${f.orders_by_weekday.map((x) => `${x.day} ${x.orders}`).join(' · ')}`);
   if (lines.length) blocks.push(lines.join('\n'));
+  if (f.meta_ads?.length) {
+    blocks.push(['*Top Meta ads by spend* (tracked = orders the bell matched to the ad; Meta = its own count)',
+      ...f.meta_ads.map((a) => `• ${esc(a.ad)}: ${a.spend} (${a.spend_change}) · CTR ${a.ctr} (was ${a.prior_week_ctr}) · CPC ${a.cpc} · freq ${a.frequency} · tracked ${orders(a.tracked_orders)} ${a.tracked_revenue} · Meta ${a.meta_reported_purchases} purchases ${a.meta_reported_revenue}`),
+    ].join('\n'));
+  }
   if (f.opportunities.length) blocks.push(['*Worth a look*', ...f.opportunities.map((o) => `• ${esc(o)}`)].join('\n'));
   return blocks;
 }
@@ -358,6 +367,7 @@ What the JSON can hold (a section is missing when its source isn't connected):
 - email (Klaviyo campaigns and flows), site_funnel, list_growth
 - buyers (OuterSignal): new vs returning customers overall and by channel, and the buyer mix. It covers only profiled orders.
 - product_mix, discounts, subscriptions, top_landing_pages, orders_by_weekday, orders_by_time_of_day
+- meta_ads: the top Meta ads by spend with click-through (CTR), cost per click (CPC), cost per thousand views (CPM), frequency (times each person saw it), orders the store tracked to the ad, and Meta's own purchase count (overlaps other channels). Use it to name the creatives to scale, refresh or stop, and to spot ads that get clicks but no orders (a landing page or offer problem rather than a creative one).
 - opportunities: flags from fixed rules. data_notes: gaps and caveats in the data.
 - business_brief: facts from the team that the data can't show (margins, targets, budget, priorities, sales on other channels such as Amazon). Treat it as true but possibly out of date. Use it to judge whether results are good enough, not just whether they went up or down, comparing only figures that are actually written in it or in the data.
 - last_week_recommendations: what you recommended last week, if anything.

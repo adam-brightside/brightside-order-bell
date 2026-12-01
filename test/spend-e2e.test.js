@@ -188,3 +188,30 @@ test('/admin/spend-check names the missing setting for each source', { skip }, a
   assert.match(report, /Vibe: Vibe not connected \(VIBE_CLIENT_SECRET is missing\)/);
   assert.match(report, /Klaviyo: Klaviyo not connected \(KLAVIYO_API_KEY and KLAVIYO_CONVERSION_METRIC_ID missing\)/);
 });
+
+test('Meta ad detail: per-ad metrics, tracked orders by ad name or ID, and creative flags', { skip }, async () => {
+  const w = await marketingWorld();
+  w.insertOrder({ id: 70, createdAt: '2026-11-25T15:00:00Z', localDate: '2026-11-25', cents: 5000, source: 'meta', medium: 'paid-social', campaign: 'meta-sales-broad', term: 'saras-jeephook2' });
+  w.insertOrder({ id: 71, createdAt: '2026-11-26T15:00:00Z', localDate: '2026-11-26', cents: 5000, source: 'meta', medium: 'paid-social', campaign: 'meta-sales-broad', term: 'SARAS-JEEPHOOK2' });
+  w.db.raw.prepare("UPDATE orders SET content = '52548136764495' WHERE id = '4'").run(); // agency tags the ad ID in utm_content
+  const ad = (week, id, name, spend, ctr, frequency, clicks, extra = {}) => ({ week, ad_id: id, ad_name: name, adset_name: 'new-customers', campaign_name: 'meta-sales-broad',
+    spend: String(spend), impressions: '10000', frequency: String(frequency), inline_link_clicks: String(clicks), ctr: String(ctr), cpc: '1.10', cpm: '12.00', ...extra });
+  w.meta.adRows = [
+    ad('2026-11-23', 'a1', 'saras-jeephook2', 40, 1.5, 2.1, 30, { actions: [{ action_type: 'omni_purchase', value: '3' }], action_values: [{ action_type: 'omni_purchase', value: '150.00' }] }),
+    ad('2026-11-23', '52548136764495', 'Static-Concept_2', 30, 0.9, 3.4, 20),
+    ad('2026-11-23', 'a3', 'Olivia_UGC_Video', 80, 1.2, 1.5, 90),
+    ad('2026-11-16', '52548136764495', 'Static-Concept_2', 25, 1.6, 2.8, 25),
+  ];
+  const { sendWeeklyDigest } = await import('../src/digest.js');
+  await sendWeeklyDigest(w.env, NOW);
+  const text = w.slackPosts.at(-1).blocks.map((b) => b.text?.text || '').join('\n');
+  assert.match(text, /• Olivia_UGC_Video: \$80\.00 \(new\) · CTR 1\.20% \(was n\/a\) · CPC \$1\.10 · freq 1\.50 · tracked 0 orders \$0\.00 · Meta 0 purchases \$0\.00/);
+  assert.match(text, /• saras-jeephook2: \$40\.00 .* tracked 2 orders \$100\.00 · Meta 3 purchases \$150\.00/, 'matched by ad name, any case');
+  assert.match(text, /• Static-Concept_2: \$30\.00 \(\+20%\) · CTR 0\.90% \(was 1\.60%\) .* tracked 1 order \$58\.98/, 'matched by ad ID');
+  assert.match(text, /Possible creative fatigue: "Static-Concept_2" is shown 3\.4 times per person and its click-through fell to 0\.90% from 1\.60%/);
+  assert.match(text, /Clicks but no tracked orders: "Olivia_UGC_Video" got 90 link clicks for \$80\.00/);
+  assert.match(text, /Ad to scale: "saras-jeephook2" returned 2\.50x on \$40\.00, 2 tracked orders/);
+  const input = JSON.parse(w.anthropic.requests.at(-1).body.messages[0].content);
+  assert.equal(input.meta_ads.length, 3);
+  assert.equal(input.meta_ads_covered.ads_with_spend, 3);
+});
