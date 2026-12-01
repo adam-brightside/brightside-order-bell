@@ -3,6 +3,8 @@
 // bell acknowledges at once and posts the result to the command's response_url, visible only to the caller.
 // Docs: https://api.slack.com/interactivity/slash-commands, https://api.slack.com/authentication/verifying-requests-from-slack
 
+import { splitForSlack } from './digest.js';
+
 const COMMANDS = {
   help: { path: null, about: 'this list' },
   digest: { path: '/admin/digest-now', slow: true, about: "post last week's digest to the digest channel now (about a minute)" },
@@ -99,16 +101,23 @@ export async function handleSlashCommand(request, env, ctx, runAdmin) {
 
 async function runAndReply(path, label, responseUrl, runAdmin, body = null) {
   let text;
+  let prose = false; // answers written for people (/bell ask) are shown as normal text, not a code box
   try {
     const res = await runAdmin(path, body);
+    prose = res.headers.get('x-bell-format') === 'mrkdwn';
     text = (await res.text()).trim() || `(no output, status ${res.status})`;
   } catch (e) {
     text = `ERROR: ${e.message}`;
   }
+  const message = prose
+    ? { text: `${label}\n${text}`.slice(0, 3000),
+      blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: `\`${label}\`` }] },
+        ...splitForSlack(text).map((t) => ({ type: 'section', text: { type: 'mrkdwn', text: t } }))] }
+    : { text: `\`${label}\`\n\`\`\`${text.slice(0, 2900)}\`\`\`` };
   await fetch(responseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ response_type: 'ephemeral', text: `\`${label}\`\n\`\`\`${text.slice(0, 2900)}\`\`\`` }),
+    body: JSON.stringify({ response_type: 'ephemeral', ...message }),
   }).catch((e) => console.error('slash command reply failed', e.message));
 }
 

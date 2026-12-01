@@ -111,7 +111,7 @@ Every 5 minutes, and hourly over the last 48 hours, the Worker asks Shopify for 
 Sources and mediums are lowercased, and any non-organic Meta traffic (`facebook / paid`, `fb / <campaign>`, `ig / cpc`, …) is filed as `meta / paid-social` so the tallies add up. The raw tags stay in each order's Full URL.
 
 ## /bell slash command
-`/bell digest`, `/bell profiles`, `/bell spend`, `/bell orders 72`, `/bell recheck 21`, `/bell fixslack 21`, `/bell normalize`, `/bell refresh`, `/bell test`, `/bell syncsheet`, `/bell shopify`; `/bell help` lists them. The bell checks Slack's signature on every request (`SLACK_SIGNING_SECRET`), runs only for member IDs in `SLACK_COMMAND_USERS`, answers within Slack's 3 seconds, and posts the result to the caller only.
+`/bell ask <question>`, `/bell brief`, `/bell digest`, `/bell profiles`, `/bell spend`, `/bell orders 72`, `/bell recheck 21`, `/bell fixslack 21`, `/bell normalize`, `/bell refresh`, `/bell test`, `/bell syncsheet`, `/bell shopify`; `/bell help` lists them. The bell checks Slack's signature on every request (`SLACK_SIGNING_SECRET`), runs only for member IDs in `SLACK_COMMAND_USERS`, answers within Slack's 3 seconds, and posts the result to the caller only.
 
 Setup: in the Slack app, **Slash Commands → Create New Command**: command `/bell`, Request URL `https://<worker>/slack/command`; reinstall the app; put **Basic Information → Signing Secret** in the `SLACK_SIGNING_SECRET` secret and your member ID (profile → ⋮ → Copy member ID) in `SLACK_COMMAND_USERS`.
 
@@ -140,6 +140,12 @@ The digest adds three sections when their data is connected; each source is opti
     "persona": "{{profile.persona}}", "job_title": "{{profile.job_title}}" }
   ```
 - **Worth a look.** Rule-based flags: campaigns to scale (ROAS ≥ 2x and ≥ 1.5× their platform, 2+ orders), campaigns with $50+ spend and no tracked orders, tagging gaps (paid orders whose campaign tag matches no spend), emails that sold, and emails to 500+ people with under 0.5% clicks.
+
+## Going deeper: brief, memory, ad detail, questions
+- **Business brief.** `/bell brief` shows it; `/bell brief set <text>`, `/bell brief add <text>`, `/bell brief clear` edit it (D1 `meta`, up to 4000 characters). Facts the data can't show: margins, break-even ROAS, target cost per new customer, budget, Amazon/Walmart sales, priorities. The analyst uses it to judge whether results are good enough. Write targets as numbers (e.g. "break-even ROAS is 1.8x") so it can quote them.
+- **Memory.** Each week's analysis is saved (`digest_history`); the next one adds *Last week's advice*, judging each previous recommendation from the new numbers.
+- **Meta ad detail.** Per-ad spend, frequency, CTR, CPC, CPM and Meta's own purchases for both weeks, joined to the orders the bell tracked to each ad (utm_term or utm_content = the ad's name or ID). Flags possible creative fatigue, clicks without orders, and ads to scale.
+- **`/bell ask <question>`.** Claude (`claude-sonnet-5-5`) answers from the data, with read-only SQL over `orders`, `ad_spend`, `order_profiles` and `digest_history` (never `meta` or the queue) and the stored digests, plus the brief. Numbers in the answer that no lookup returned are flagged. Runs from the queue, so the answer arrives within about a minute; it costs a few cents per question.
 
 ## Anomaly alerts
 Checked every 5 minutes; posted to `ALERT_CHANNEL_ID`, or `DIGEST_CHANNEL_ID` if that's not set (off if neither is).

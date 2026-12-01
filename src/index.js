@@ -14,6 +14,7 @@ import { syncVibeSpend, vibeConnected } from './vibe.js';
 import { handleOuterSignalWebhook, profilesCheck } from './outersignal.js';
 import { handleSlashCommand, runSlashQueue } from './slash.js';
 import { handleBrief } from './brief.js';
+import { answerQuestion } from './ask.js';
 import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
@@ -132,6 +133,12 @@ const worker = {
             r.commentary ? 'AI commentary: included.' : 'AI commentary: FAILED (numbers were posted anyway).',
             r.note ? `Note: ${r.note}` : '',
           ].filter(Boolean).join('\n'));
+        }
+        if (url.pathname === '/admin/ask') {
+          // JSON body { question }. The answer is Slack-formatted text (see x-bell-format).
+          const { question = '' } = await request.json().catch(() => ({}));
+          if (!String(question).trim()) return new Response('Ask a question in the body: { "question": "..." }', { status: 400 });
+          return new Response(await answerQuestion(env, String(question).trim()), { headers: { 'x-bell-format': 'mrkdwn' } });
         }
         if (url.pathname === '/admin/brief') {
           // Shows or edits the business brief the analyst reads (JSON body { action, text }; none = show).
