@@ -23,17 +23,19 @@ export function helpText() {
     ...Object.entries(COMMANDS).map(([name, c]) => `• \`/bell ${name}${c.arg ? ` [${c.arg}]` : ''}\` — ${c.about}`)].join('\n');
 }
 
+// Returns null when the request is genuinely from Slack, else the reason it was rejected (logged, never the secret).
 async function verifySlack(request, raw, env) {
   const ts = request.headers.get('x-slack-request-timestamp');
   const sig = request.headers.get('x-slack-signature') || '';
-  if (!env.SLACK_SIGNING_SECRET || !ts || !/^v0=[0-9a-f]{64}$/.test(sig)) return false;
-  if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false; // replayed or stale
+  if (!env.SLACK_SIGNING_SECRET) return 'SLACK_SIGNING_SECRET is not set';
+  if (!ts || !/^v0=[0-9a-f]{64}$/.test(sig)) return 'missing or malformed X-Slack-Signature / timestamp headers';
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return `timestamp is ${Math.round(Date.now() / 1000 - Number(ts))}s off (replayed or clock skew)`; // replayed or stale
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.SLACK_SIGNING_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`v0:${ts}:${raw}`));
   const expected = `v0=${[...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
   let diff = expected.length ^ sig.length;
   for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
-  return diff === 0;
+  return diff === 0 ? null : 'signature does not match: SLACK_SIGNING_SECRET is not this app\'s Signing Secret';
 }
 
 const ephemeral = (text) => new Response(JSON.stringify({ response_type: 'ephemeral', text }), { headers: { 'Content-Type': 'application/json' } });
@@ -41,7 +43,11 @@ const ephemeral = (text) => new Response(JSON.stringify({ response_type: 'epheme
 // runAdmin(path) runs an admin route and returns its Response.
 export async function handleSlashCommand(request, env, ctx, runAdmin) {
   const raw = await request.text();
-  if (!(await verifySlack(request, raw, env))) return new Response('Invalid Slack signature', { status: 401 });
+  const rejected = await verifySlack(request, raw, env);
+  if (rejected) {
+    console.warn(`/bell rejected: ${rejected}`);
+    return new Response('Invalid Slack signature', { status: 401 });
+  }
   const form = new URLSearchParams(raw);
   const allowed = String(env.SLACK_COMMAND_USERS || '').split(',').map((s) => s.trim()).filter(Boolean);
   if (!allowed.includes(form.get('user_id'))) {

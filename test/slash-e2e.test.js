@@ -71,3 +71,12 @@ test('a failing command reports the error instead of going quiet', { skip }, asy
   w.env.DIGEST_CHANNEL_ID = '';
   assert.match((await slash(w, 'digest')).later, /DIGEST_CHANNEL_ID is not set/);
 });
+
+test('a rejected request logs why, without the secret', { skip }, async () => {
+  const w = await bellWorld();
+  const logged = [];
+  console.warn = (...a) => logged.push(a.join(' '));
+  await slash(w, 'help', { secret: 'wrong' });
+  assert.match(logged.join('\n'), /\/bell rejected: signature does not match/);
+  assert.ok(!logged.join('').includes(SIGNING));
+});
