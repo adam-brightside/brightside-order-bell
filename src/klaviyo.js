@@ -76,7 +76,9 @@ function rollUp(results, idKey) {
 
 // { campaigns: [...], flows: [...] } for start..end (ISO instants), or { skipped } if not connected.
 export async function emailWeek(env, startIso, endIso) {
-  if (!env.KLAVIYO_API_KEY || !env.KLAVIYO_CONVERSION_METRIC_ID) return { skipped: 'Klaviyo not connected' };
+  if (!env.KLAVIYO_API_KEY || !env.KLAVIYO_CONVERSION_METRIC_ID) {
+    return { skipped: `Klaviyo not connected (${['KLAVIYO_API_KEY', 'KLAVIYO_CONVERSION_METRIC_ID'].filter((n) => !env[n]).join(' and ')} missing)` };
+  }
   const timeframe = { start: startIso, end: endIso };
   const campaigns = rollUp(await valuesReport(env, 'campaign', timeframe), 'campaign_id');
   const flows = rollUp(await valuesReport(env, 'flow', timeframe), 'flow_id')

@@ -178,3 +178,13 @@ test('/admin/spend-check lists tagging gaps only for platforms with spend', { sk
   report = await w.admin('/admin/spend-check');
   assert.match(report, /tagging gap: meta orders tagged "X"/);
 });
+
+test('/admin/spend-check names the missing setting for each source', { skip }, async () => {
+  const w = await createWorld();
+  w.env.META_AD_ACCOUNT_ID = '123';
+  w.env.VIBE_CLIENT_ID = 'x';
+  const report = await w.admin('/admin/spend-check');
+  assert.match(report, /^Meta: Meta not connected \(META_ACCESS_TOKEN is missing\)/);
+  assert.match(report, /Vibe: Vibe not connected \(VIBE_CLIENT_SECRET is missing\)/);
+  assert.match(report, /Klaviyo: Klaviyo not connected \(KLAVIYO_API_KEY and KLAVIYO_CONVERSION_METRIC_ID missing\)/);
+});

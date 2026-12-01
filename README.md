@@ -146,6 +146,9 @@ Checked every 5 minutes; posted to `ALERT_CHANNEL_ID`, or `DIGEST_CHANNEL_ID` if
 - **No orders:** more than `NO_ORDER_ALERT_HOURS` (default 12) of waking time (7am–11pm store time) since the last order. Overnight hours don't count. One alert per quiet spell, until a new order arrives.
 - **Weak attribution:** more than 60% of the last 10 orders are `(direct)` or posted before Shopify's visit data was ready. At most one alert per day.
 
+## Adding credentials in Cloudflare
+Add every key, token and secret under **Settings → Variables and Secrets** with **Type: Secret**. Secrets survive deploys; **Text** variables that aren't in `wrangler.toml` are wiped by the next deploy from GitHub (and their values are visible). Avoid saving while a build is running. `/bell spend` names any missing setting.
+
 ## Admin commands
 All are `POST` with header `x-admin-key: <ADMIN_KEY>`, or run them from Slack with `/bell <command>` (below).
 

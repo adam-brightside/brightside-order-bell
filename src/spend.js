@@ -87,9 +87,13 @@ export async function handleSpendIngest(request, env) {
   }
 }
 
+// "not connected (X is missing)" naming the settings that aren't there, for the check commands.
+export const notConnected = (env, what, names) =>
+  `${what} not connected (${names.filter((n) => !env[n]).join(' and ')} ${names.filter((n) => !env[n]).length > 1 ? 'are' : 'is'} missing)`;
+
 // Pulls daily campaign spend from Meta's Marketing API for since..until (inclusive) and saves it.
 export async function syncMetaSpend(env, since, until) {
-  if (!env.META_ACCESS_TOKEN || !env.META_AD_ACCOUNT_ID) return { skipped: 'Meta not connected' };
+  if (!env.META_ACCESS_TOKEN || !env.META_AD_ACCOUNT_ID) return { skipped: notConnected(env, 'Meta', ['META_ACCESS_TOKEN', 'META_AD_ACCOUNT_ID']) };
   const account = String(env.META_AD_ACCOUNT_ID).replace(/^act_/, '');
   const params = new URLSearchParams({
     level: 'campaign',

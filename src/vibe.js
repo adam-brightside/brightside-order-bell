@@ -3,7 +3,7 @@
 // advertisers:read). Reports are async: create, poll until READY, download the JSON file.
 // Docs: https://developers.vibe.co/docs/start-your-client-credentials-flow, /reference/createreport-1
 
-import { saveSpend } from './spend.js';
+import { saveSpend, notConnected } from './spend.js';
 
 const BASE = 'https://api.vibe.co';
 const REVISION = '2026-06-01';
@@ -54,7 +54,7 @@ const nextDay = (ymd) => {
 // Pulls daily spend, impressions and Vibe-attributed purchases per campaign for since..until (inclusive)
 // and saves them. pollMs/maxPolls are only lowered by tests; Vibe asks for no more than one poll per 10s.
 export async function syncVibeSpend(env, since, until, { pollMs = 10_000, maxPolls = 40 } = {}) {
-  if (!vibeConnected(env)) return { skipped: 'Vibe not connected' };
+  if (!vibeConnected(env)) return { skipped: notConnected(env, 'Vibe', ['VIBE_CLIENT_ID', 'VIBE_CLIENT_SECRET']) };
   const token = await vibeToken(env);
   const tz = VIBE_TIMEZONES.includes(env.STORE_TIMEZONE) ? env.STORE_TIMEZONE : 'America/New_York';
   let report = await vibe(token, '/reports', {
