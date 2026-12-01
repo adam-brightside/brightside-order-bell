@@ -116,7 +116,7 @@ Sources and mediums are lowercased, and any non-organic Meta traffic (`facebook 
 Setup: in the Slack app, **Slash Commands → Create New Command**: command `/bell`, Request URL `https://<worker>/slack/command`; reinstall the app; put **Basic Information → Signing Secret** in the `SLACK_SIGNING_SECRET` secret and your member ID (profile → ⋮ → Copy member ID) in `SLACK_COMMAND_USERS`.
 
 ## Weekly digest
-Mondays at 8am store time (daylight saving included), the hourly job posts last week (Mon–Sun) vs the week before to `DIGEST_CHANNEL_ID`: orders, revenue, average order value, and the top 5 source/medium pairs, campaigns and ads (Term), each with its week-over-week change. Below the numbers, Claude (`claude-sonnet-5-5`) adds 3–5 bullets: what moved, the likely reason, one suggested action.
+Mondays at 8am store time (daylight saving included), the hourly job posts last week (Mon–Sun) vs the week before to `DIGEST_CHANNEL_ID`: orders, revenue, average order value, and the top 5 source/medium pairs, campaigns and ads (Term), each with its week-over-week change. Below the numbers, Claude (`claude-sonnet-5-5`, high effort) writes a plain-text analysis in four parts: *What happened*, *What's driving it*, *Recommendations* (3–5 specific, prioritised actions with the figures behind each and how to tell whether it worked) and *Watch next week*. It also gets a 6-week trend of orders, revenue, AOV and ad spend.
 
 - Only the computed totals and top-5 lists are sent to the Anthropic API: no order numbers, items or customer details.
 - The prompt forbids numbers that aren't in the data, and the Worker double-checks: any number in the commentary that isn't in the data is flagged under the post.
