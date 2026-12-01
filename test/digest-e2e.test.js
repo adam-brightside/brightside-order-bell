@@ -147,3 +147,33 @@ test('alerts stay off until a digest or alert channel is set', { skip }, async (
   await w.tick('* * * * *', new Date('2026-11-30T20:05:00Z'));
   assert.equal(w.slackPosts[0].channel, 'CALERTS');
 });
+
+test('the analyst gets a 6-week trend and the four-section brief, at high effort', { skip }, async () => {
+  const w = await digestWorld();
+  await w.admin('/admin/digest-now');
+  const { body } = w.anthropic.requests[0];
+  for (const heading of ['*What happened*', "*What's driving it*", '*Recommendations*', '*Watch next week*']) assert.ok(body.system.includes(heading), heading);
+  assert.equal(body.output_config.effort, 'high');
+  const facts = JSON.parse(body.messages[0].content);
+  assert.equal(facts.weeks_in_trend, 6);
+  assert.deepEqual(facts.weekly_trend.map((t) => t.week_of), ['Oct 19', 'Oct 26', 'Nov 2', 'Nov 9', 'Nov 16', 'Nov 23']);
+  assert.deepEqual(facts.weekly_trend.slice(-2).map((t) => [t.orders, t.revenue, t.ad_spend]),
+    [[2, '$71.24', 'no spend data'], [3, '$191.46', 'no spend data']]);
+});
+
+test('a long analysis is split across Slack blocks at paragraph breaks', { skip }, async () => {
+  const w = await digestWorld();
+  const para = (h) => `*${h}*\n${'• a point the team should read. '.repeat(40)}`;
+  w.anthropic.reply = ['What happened', "What's driving it", 'Recommendations', 'Watch next week'].map(para).join('\n\n');
+  await w.admin('/admin/digest-now');
+  const blocks = w.slackPosts[0].blocks;
+  const after = blocks.slice(blocks.findIndex((b) => b.type === 'divider') + 1).filter((b) => b.type === 'section');
+  assert.ok(after.length >= 2, 'more than one block');
+  assert.ok(after.every((b) => b.text.text.length <= 2900));
+  assert.equal(after.map((b) => b.text.text).join('\n\n'), w.anthropic.reply.trim(), 'nothing lost or reordered');
+});
+
+test('numbered-list markers are not mistaken for figures', async () => {
+  const { unverifiedNumbers } = await import('../src/digest.js');
+  assert.deepEqual(unverifiedNumbers('1. Pause the ad\n2) Resend the email with 25 clicks', { clicks: 25 }), []);
+});

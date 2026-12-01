@@ -95,8 +95,25 @@ export async function computeDigest(env, now = new Date()) {
   ]);
   if (email.error) notes.push(`Klaviyo email stats could not be loaded (${email.error}).`);
   if (site.error) notes.push(`Klaviyo site and list stats could not be loaded (${site.error}).`);
+  const trend = await weeklyTrend(env, weeks);
   return { weeks, last, prior, channels, campaigns, ads, spend: { last: spendLast, prior: spendPrior }, email, emailOrders,
-    site, insights, buyers, notes, currency: env.CURRENCY || 'USD' };
+    site, insights, buyers, trend, notes, currency: env.CURRENCY || 'USD' };
+}
+
+const TREND_WEEKS = 6;
+
+// Orders, revenue and ad spend for each of the last TREND_WEEKS full weeks, oldest first.
+async function weeklyTrend(env, weeks) {
+  const out = [];
+  for (let i = TREND_WEEKS - 1; i >= 0; i--) {
+    const w = { start: addDays(weeks.last.start, -7 * i), end: addDays(weeks.last.end, -7 * i) };
+    const [o, s] = await Promise.all([
+      weekTotals(env, w),
+      env.DB.prepare('SELECT COALESCE(SUM(spend_cents), 0) AS cents FROM ad_spend WHERE date BETWEEN ? AND ?').bind(w.start, w.end).first(),
+    ]);
+    out.push({ start: w.start, orders: o.orders, cents: o.cents, spendCents: s.cents });
+  }
+  return out;
 }
 
 const pct = (x) => `${(Math.round(x * 1000) / 10).toFixed(1)}%`;
@@ -243,6 +260,12 @@ export function digestFacts(d) {
     ...siteFacts(d.site),
     ...withoutNotes(d.insights),
     ...d.buyers,
+    weeks_in_trend: d.trend.length,
+    weekly_trend: d.trend.map((t) => ({
+      week_of: fmtDay(t.start), orders: t.orders, revenue: m(t.cents),
+      average_order_value: t.orders ? m(Math.round(t.cents / t.orders)) : 'n/a',
+      ad_spend: t.spendCents ? m(t.spendCents) : 'no spend data',
+    })),
   };
 }
 
@@ -325,32 +348,45 @@ export function renderMarketing(f) {
   return blocks;
 }
 
-const SYSTEM_PROMPT = `You write a short weekly sales note for the team behind a canned soda brand. You get last week's online-store numbers and the week before's as JSON, already formatted.
+const SYSTEM_PROMPT = `You are the growth analyst for On the Brightside, a small direct-to-consumer brand selling zero-sugar, zero-calorie "feel-good" canned drinks online (12- and 24-packs, a 4-pack sampler, and subscriptions through Skio). Every Monday you get last week's numbers as JSON and write the analysis the team reads in Slack.
 
-The JSON can also hold ad spend per platform and campaign (ROAS = revenue the store tracked from that platform's tagged visits ÷ its spend; MER = all online revenue ÷ all spend), Klaviyo email results, a list of "opportunities" the system flagged by fixed rules, and data_notes about gaps in the data.
+What the JSON can hold (a section is missing when its source isn't connected):
+- totals, top source/medium, campaigns and ads (Term), each with week-over-week change
+- weekly_trend: the last weeks, oldest first. Use it to tell a real shift from normal week-to-week noise.
+- paid_media: spend per platform and campaign. ROAS = revenue the store tracked from that platform's tagged visits ÷ its spend. MER = all online revenue ÷ all ad spend. "platform_reported_*" figures are the platform's own claims, overlap with other channels, and must never be added to store revenue.
+- email (Klaviyo campaigns and flows), site_funnel, list_growth
+- buyers (OuterSignal): new vs returning customers overall and by channel, and the buyer mix. It covers only profiled orders.
+- product_mix, discounts, subscriptions, top_landing_pages, orders_by_weekday, orders_by_time_of_day
+- opportunities: flags from fixed rules. data_notes: gaps and caveats in the data.
 
-Write 3 to 5 short bullets for Slack:
-- what moved most, and the likely reason (say "likely" or "possibly": you only see these numbers)
-- where there is spend or email data, what it says about where money and attention are best spent
-- finish with exactly one suggested action, preferably one of the flagged opportunities
+Write for a founder who isn't a data analyst: plain, direct language. Use exactly these four sections, each starting with its heading alone on a line, in Slack bold:
+
+*What happened*
+Two to four sentences: the headline for the week, and how it compares with the trend.
+
+*What's driving it*
+Three to six bullets starting with "• ", each tying a movement to its most likely cause in the data (a channel, campaign or ad, email, product, offer, funnel step, or who bought). Say "likely" or "possibly": you only see these numbers, not the business.
+
+*Recommendations*
+Three to five actions in priority order, each a bullet starting with "• ". For each: what to do, the figures in the data that justify it, and how to tell next week whether it worked. Be specific: name the campaign, email, product or page. Prefer actions the team can take this week. Recommend cutting or pausing spend only where the data can judge that channel fairly, and say when a test would settle a question better than a decision now.
+
+*Watch next week*
+One or two bullets starting with "• ".
 
 Rules:
-- Use only numbers that appear in the JSON, written exactly as they appear there. Never calculate, estimate, round or invent a number, percentage, total or difference.
-- If there were few orders, say the week is too small to read much into.
-- Respect data_notes: don't judge a channel the data can't measure fairly (for example streaming TV).
-- "platform_reported_*" figures are the ad platform's own claims and overlap with other channels: never add them to store revenue.
-- "buyers" (from OuterSignal) says which orders came from new vs returning customers, by channel, and the age, gender, location and work mix of buyers. It covers only orders OuterSignal has profiled; say so if coverage is low.
-- The JSON may also include product mix, discount codes, subscription-tagged orders, landing pages, timing, a site funnel and list growth. Use whichever tells the clearest story; you don't need to mention every section.
-- Plain text. Start each bullet with "• ". No title, no bold, no intro or sign-off.`;
+- Use only numbers that appear in the JSON, written exactly as they appear there. Never calculate, estimate, round or invent a number, percentage, total, difference or budget amount; where the JSON has no figure for a change, describe it in words.
+- Small numbers are noisy: when a figure rests on one or two orders, or the week is small, say so instead of drawing a conclusion from it.
+- Respect data_notes: don't judge a channel the data can't measure fairly (for example streaming TV), and say when a section only partly covers the week.
+- Plain text apart from the four bold headings: no tables, no numbered lists, no emoji, no intro or sign-off. Keep the whole note under about 400 words.`;
 
 // Commentary text from Claude. Throws if the call fails or returns nothing usable.
 export async function fetchCommentary(env, facts) {
   if (!env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set');
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 120_000 });
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 240_000 });
   const response = await client.beta.messages.create({
     model: DIGEST_MODEL,
     max_tokens: 16000,
-    output_config: { effort: 'medium' },
+    output_config: { effort: 'high' }, // a fuller analysis with recommendations
     // If a safety classifier declines, the API retries on its default fallback model in the same call.
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
@@ -367,11 +403,27 @@ export async function fetchCommentary(env, facts) {
 export function unverifiedNumbers(commentary, facts) {
   const norm = (s) => s.replace(/[$,%+]/g, '');
   const known = new Set((JSON.stringify(facts).match(/\d[\d,]*(?:\.\d+)?/g) || []).map(norm));
-  const used = (commentary.match(/\d[\d,]*(?:\.\d+)?/g) || []).map(norm);
+  const text = commentary.replace(/^\s*\d+[.)]\s/gm, ''); // list numbering isn't a figure
+  const used = (text.match(/\d[\d,]*(?:\.\d+)?/g) || []).map(norm);
   return [...new Set(used.filter((n) => !known.has(n)))];
 }
 
 const digestChannel = (env) => env.DIGEST_CHANNEL_ID || '';
+
+// Slack section blocks hold up to 3000 characters: split long text at paragraph breaks (or hard, as a last resort).
+export function splitForSlack(text, max = 2900) {
+  const parts = [];
+  let cur = '';
+  for (const para of text.split(/\n{2,}/)) {
+    const next = cur ? `${cur}\n\n${para}` : para;
+    if (next.length <= max) { cur = next; continue; }
+    if (cur) parts.push(cur);
+    cur = para;
+    while (cur.length > max) { parts.push(cur.slice(0, max)); cur = cur.slice(max); }
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
 
 // Computes, comments and posts the digest. Returns a short summary of what happened.
 export async function sendWeeklyDigest(env, now = new Date()) {
@@ -399,7 +451,7 @@ export async function sendWeeklyDigest(env, now = new Date()) {
   ];
   if (facts.data_notes.length) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: facts.data_notes.map(esc).join('  ·  ').slice(0, 2990) }] });
   if (commentary) {
-    blocks.push({ type: 'divider' }, { type: 'section', text: { type: 'mrkdwn', text: esc(commentary).slice(0, 2990) } });
+    blocks.push({ type: 'divider' }, ...splitForSlack(esc(commentary)).map((t) => ({ type: 'section', text: { type: 'mrkdwn', text: t } })));
   }
   if (commentaryNote) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: commentaryNote.slice(0, 2990) }] });
 
