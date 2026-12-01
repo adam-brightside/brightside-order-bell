@@ -69,7 +69,24 @@ test('arguments pass through: /bell orders 72 asks for 72 hours', { skip }, asyn
 test('a failing command reports the error instead of going quiet', { skip }, async () => {
   const w = await bellWorld();
   w.env.DIGEST_CHANNEL_ID = '';
-  assert.match((await slash(w, 'digest')).later, /DIGEST_CHANNEL_ID is not set/);
+  assert.match((await slash(w, 'digest')).now, /^Queued `\/bell digest`/);
+  await w.tick();
+  assert.match(w.slashReplies.at(-1).text, /DIGEST_CHANNEL_ID is not set/);
+});
+
+test('slow commands wait in a queue for the every-minute job, then reply once', { skip }, async () => {
+  const w = await bellWorld();
+  w.env.DIGEST_CHANNEL_ID = 'CDIGEST';
+  w.insertOrder({ id: 1, createdAt: '2026-11-24T15:00:00Z', localDate: '2026-11-24' });
+  const r = await slash(w, 'digest');
+  assert.equal(r.later, undefined, 'nothing runs during the Slack request');
+  assert.equal(w.slackPosts.length, 0);
+  await w.tick();
+  assert.equal(w.slackPosts.filter((p) => p.channel === 'CDIGEST').length, 1);
+  assert.match(w.slashReplies.at(-1).text, /^`\/bell digest`\n```Digest posted for /);
+  await w.tick();
+  assert.equal(w.slackPosts.filter((p) => p.channel === 'CDIGEST').length, 1, 'not run twice');
+  assert.equal(w.slashReplies.length, 1);
 });
 
 test('a rejected request logs why, without the secret', { skip }, async () => {

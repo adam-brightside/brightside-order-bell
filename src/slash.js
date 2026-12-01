@@ -5,17 +5,17 @@
 
 const COMMANDS = {
   help: { path: null, about: 'this list' },
-  digest: { path: '/admin/digest-now', about: "post last week's digest to the digest channel now" },
+  digest: { path: '/admin/digest-now', slow: true, about: "post last week's digest to the digest channel now (about a minute)" },
   profiles: { path: '/admin/profiles-check', about: 'are OuterSignal profiles arriving?' },
-  spend: { path: '/admin/spend-check', about: 'which ad spend and email sources are connected (can take a minute)' },
+  spend: { path: '/admin/spend-check', slow: true, about: 'which ad spend and email sources are connected (about a minute)' },
   orders: { path: '/admin/orders-check', arg: 'hours', about: "Shopify's recent orders and what the bell did with each — `/bell orders 72`" },
   shopify: { path: '/admin/shopify-check', about: 'check the Shopify connection and visit-data lookups' },
-  recheck: { path: '/admin/recheck', arg: 'days', about: "re-check orders against Shopify's visit data — `/bell recheck 21`" },
-  fixslack: { path: '/admin/fix-slack', arg: 'days', about: 'edit old order posts to match corrected data — `/bell fixslack 21`' },
+  recheck: { path: '/admin/recheck', arg: 'days', slow: true, about: "re-check orders against Shopify's visit data — `/bell recheck 21`" },
+  fixslack: { path: '/admin/fix-slack', arg: 'days', slow: true, about: 'edit old order posts to match corrected data — `/bell fixslack 21`' },
   normalize: { path: '/admin/normalize', about: 'apply the source grouping to stored orders' },
   refresh: { path: '/admin/refresh', about: 'rebuild the orders canvas' },
   test: { path: '/admin/test', about: 'post a [TEST] order to the orders channel' },
-  syncsheet: { path: '/admin/sync-sheet', about: 'resend every order to the Google Sheet' },
+  syncsheet: { path: '/admin/sync-sheet', slow: true, about: 'resend every order to the Google Sheet' },
 };
 
 export function helpText() {
@@ -61,20 +61,48 @@ export async function handleSlashCommand(request, env, ctx, runAdmin) {
   if (arg && !(cmd.arg && /^\d{1,3}$/.test(arg))) return ephemeral(`\`/bell ${name}\` ${cmd.arg ? `takes a number of ${cmd.arg}` : "doesn't take anything after it"}.`);
 
   const path = `${cmd.path}${cmd.arg && arg ? `?${cmd.arg}=${arg}` : ''}`;
+  const label = `/bell ${name}${arg ? ` ${arg}` : ''}`;
   const responseUrl = form.get('response_url');
-  ctx.waitUntil((async () => {
-    let text;
-    try {
-      const res = await runAdmin(path);
-      text = (await res.text()).trim() || `(no output, status ${res.status})`;
-    } catch (e) {
-      text = `ERROR: ${e.message}`;
-    }
-    await fetch(responseUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ response_type: 'ephemeral', text: `\`/bell ${name}${arg ? ` ${arg}` : ''}\`\n\`\`\`${text.slice(0, 2900)}\`\`\`` }),
-    }).catch((e) => console.error('slash command reply failed', e.message));
-  })());
-  return ephemeral(`Running \`/bell ${name}${arg ? ` ${arg}` : ''}\`…`);
+  // Work that can outlast the ~30 seconds a Worker may keep running after answering Slack goes to a
+  // queue the every-minute cron job runs (it has minutes), and replies to the same response_url.
+  if (cmd.slow) {
+    await env.DB.prepare(QUEUE_SCHEMA).run();
+    await env.DB.prepare('INSERT INTO slash_queue (path, label, response_url, created_at) VALUES (?, ?, ?, ?)')
+      .bind(path, label, responseUrl, new Date().toISOString()).run();
+    return ephemeral(`Queued \`${label}\`: the result will appear here within about a minute.`);
+  }
+  ctx.waitUntil(runAndReply(path, label, responseUrl, runAdmin));
+  return ephemeral(`Running \`${label}\`…`);
+}
+
+async function runAndReply(path, label, responseUrl, runAdmin) {
+  let text;
+  try {
+    const res = await runAdmin(path);
+    text = (await res.text()).trim() || `(no output, status ${res.status})`;
+  } catch (e) {
+    text = `ERROR: ${e.message}`;
+  }
+  await fetch(responseUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ response_type: 'ephemeral', text: `\`${label}\`\n\`\`\`${text.slice(0, 2900)}\`\`\`` }),
+  }).catch((e) => console.error('slash command reply failed', e.message));
+}
+
+const QUEUE_SCHEMA = `CREATE TABLE IF NOT EXISTS slash_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, label TEXT, response_url TEXT NOT NULL, created_at TEXT NOT NULL
+)`;
+
+// Every minute: run queued slow commands, oldest first. Each is taken off the queue before it runs, so a
+// failure is reported once rather than retried. Slack's response_url lasts 30 minutes; older entries are dropped.
+export async function runSlashQueue(env, runAdmin) {
+  await env.DB.prepare(QUEUE_SCHEMA).run();
+  const { results } = await env.DB.prepare('SELECT * FROM slash_queue ORDER BY id LIMIT 3').all();
+  for (const job of results) {
+    const claimed = await env.DB.prepare('DELETE FROM slash_queue WHERE id = ?').bind(job.id).run();
+    if (!claimed.meta.changes) continue; // another run took it
+    if (Date.now() - Date.parse(job.created_at) > 25 * 60000) continue;
+    await runAndReply(job.path, job.label, job.response_url, runAdmin);
+  }
 }

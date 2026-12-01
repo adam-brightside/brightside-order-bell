@@ -12,7 +12,7 @@ import { handleSpendIngest, syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek } from './klaviyo.js';
 import { syncVibeSpend, vibeConnected } from './vibe.js';
 import { handleOuterSignalWebhook, profilesCheck } from './outersignal.js';
-import { handleSlashCommand } from './slash.js';
+import { handleSlashCommand, runSlashQueue } from './slash.js';
 import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
@@ -29,8 +29,7 @@ const worker = {
     }
     // /bell slash command from Slack: runs an admin route on the caller's behalf, as if with the admin key
     if (request.method === 'POST' && url.pathname === '/slack/command') {
-      return handleSlashCommand(request, env, ctx, (path) => worker.fetch(
-        new Request(`https://bell${path}`, { method: 'POST', headers: { 'x-admin-key': env.ADMIN_KEY || '' } }), env, ctx));
+      return handleSlashCommand(request, env, ctx, runAdminAs(env, ctx));
     }
     // Per-order customer profiles from an OuterSignal Playbook webhook (signed with OUTERSIGNAL_WEBHOOK_SECRET)
     if ((request.method === 'POST' || request.method === 'PUT') && url.pathname === '/ingest/outersignal') {
@@ -159,6 +158,7 @@ const worker = {
   async scheduled(event, env, ctx) {
     if (event.cron !== '0 * * * *') {
       await processPending(env); // every minute: ring the bell for held orders
+      await runSlashQueue(env, runAdminAs(env, ctx)).catch((e) => console.error('slash queue failed', e.message));
       if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
         if (hasShopifyCreds(env)) await catchUpMissedOrders(env, 2).catch((e) => console.error('Catch-up failed:', e.message));
         const now = new Date(event.scheduledTime);
@@ -290,6 +290,10 @@ async function processOrder(order, env, { isTest = false } = {}) {
   if (journey.error && !journey.error.transient) return finalizeOrder(env, row, journey);
   console.log(`${rec.name}: journey not ready yet — holding the bell`);
 }
+
+// Runs an admin route internally, as if called with the admin key (for /bell).
+const runAdminAs = (env, ctx) => (path) => worker.fetch(
+  new Request(`https://bell${path}`, { method: 'POST', headers: { 'x-admin-key': env.ADMIN_KEY || '' } }), env, ctx);
 
 const daysAgo = (env, n) => ymdIn(new Date(Date.now() - n * 86400000), env.STORE_TIMEZONE || 'America/New_York');
 
