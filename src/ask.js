@@ -3,7 +3,7 @@
 // weekly digests. Every number in the answer is checked against what the tools returned.
 
 import Anthropic from '@anthropic-ai/sdk';
-import { getBrief } from './brief.js';
+import { getBrief, changeBrief } from './brief.js';
 import { unverifiedNumbers } from './digest.js';
 import { localYmd } from './dashboard.js';
 
@@ -52,6 +52,21 @@ const TOOLS = [
   },
 ];
 
+// Earlier thread turns as alternating user/assistant messages, starting with a user turn.
+function threadMessages(history) {
+  const out = [];
+  for (const h of history) {
+    const text = String(h.text || '').trim();
+    if (!text) continue;
+    const last = out.at(-1);
+    if (last && last.role === h.role) last.content += `\n\n${text}`;
+    else out.push({ role: h.role, content: text });
+  }
+  while (out.length && out[0].role !== 'user') out.shift();
+  if (out.at(-1)?.role === 'user') out.push({ role: 'assistant', content: '(no reply)' }); // keep turns alternating
+  return out;
+}
+
 // Throws unless sql is one read-only SELECT over the allowed tables (or CTEs defined in it).
 export function checkSql(sql) {
   const s = String(sql || '').trim().replace(/;\s*$/, '');
@@ -75,7 +90,49 @@ export function checkSql(sql) {
   return `SELECT * FROM (${s}) LIMIT ${ROW_LIMIT}`;
 }
 
-async function runTool(env, name, input) {
+// Extra tools when the analyst is chatting in Slack (it can act on a teammate's request there).
+const CHECKS = { profiles: '/admin/profiles-check', spend: '/admin/spend-check', orders: '/admin/orders-check', shopify: '/admin/shopify-check' };
+const CHAT_TOOLS = [
+  {
+    name: 'update_business_brief',
+    description: "Change the team's business brief, only when the person explicitly asks you to add to it, replace it or clear it. Returns the brief as it now reads.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['add', 'set', 'clear'], description: 'add a line, replace the whole brief, or clear it' },
+        text: { type: 'string', description: 'The text to add or the new brief (empty for clear).' },
+      },
+      required: ['action', 'text'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    name: 'run_check',
+    description: 'Run one of the bell\'s health checks and get its report: "profiles" (OuterSignal deliveries), "spend" (ad spend and email connections; takes up to a minute), "orders" (recent Shopify orders and what the bell did with each), "shopify" (Shopify connection).',
+    input_schema: {
+      type: 'object',
+      properties: { check: { type: 'string', enum: Object.keys(CHECKS) } },
+      required: ['check'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+];
+
+const CHAT_NOTE = `
+
+You are chatting in a Slack thread; earlier turns of the thread come first. Keep replies conversational and short unless the question needs detail. If asked to change the business brief, use update_business_brief and say what changed. If asked whether something is connected or working, use run_check. You can't post digests, change settings, or edit orders: say so and point to the /bell commands where one fits.`;
+
+async function runTool(env, name, input, { runAdmin } = {}) {
+  if (name === 'update_business_brief' && runAdmin) {
+    const r = await changeBrief(env, input.action, input.text);
+    return JSON.stringify({ ok: r.ok, result: r.message });
+  }
+  if (name === 'run_check' && runAdmin && CHECKS[input.check]) {
+    const res = await runAdmin(CHECKS[input.check]);
+    return JSON.stringify({ report: await res.text() });
+  }
   if (name === 'query_data') {
     try {
       const { results } = await env.DB.prepare(checkSql(input.sql)).all();
@@ -96,16 +153,21 @@ async function runTool(env, name, input) {
 }
 
 // Returns the answer text (with a warning line if it quotes numbers no tool returned).
-export async function answerQuestion(env, question) {
+// history: earlier turns of a Slack thread, [{ role: 'user' | 'assistant', text }], oldest first.
+// runAdmin: given in Slack chat, it enables the brief and health-check tools.
+export async function answerQuestion(env, question, { history = [], runAdmin = null } = {}) {
   if (!env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set');
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 240_000 });
   const brief = await getBrief(env);
   const today = localYmd(new Date(), env.STORE_TIMEZONE || 'America/New_York');
-  const messages = [{
+  const messages = threadMessages(history);
+  messages.push({
     role: 'user',
     content: `Today is ${today} (store time).\n${brief ? `\nBusiness brief from the team (their own figures; may be out of date):\n${brief}\n` : ''}\nQuestion: ${question}`,
-  }];
-  const seen = [brief];
+  });
+  const seen = [brief, ...history.map((h) => h.text)];
+  const tools = runAdmin ? [...TOOLS, ...CHAT_TOOLS] : TOOLS;
+  const system = runAdmin ? SYSTEM + CHAT_NOTE : SYSTEM;
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const response = await client.beta.messages.create({
       model: ASK_MODEL,
@@ -113,8 +175,8 @@ export async function answerQuestion(env, question) {
       output_config: { effort: 'high' },
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
-      system: SYSTEM,
-      tools: TOOLS,
+      system,
+      tools,
       messages,
     });
     if (response.stop_reason === 'refusal') throw new Error(`the model declined (${response.stop_details?.category || 'no category'})`);
@@ -123,7 +185,7 @@ export async function answerQuestion(env, question) {
     if (response.stop_reason === 'tool_use' && calls.length) {
       const results = [];
       for (const call of calls) {
-        const out = await runTool(env, call.name, call.input || {});
+        const out = await runTool(env, call.name, call.input || {}, { runAdmin });
         seen.push(out);
         results.push({ type: 'tool_result', tool_use_id: call.id, content: out });
       }

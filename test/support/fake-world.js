@@ -50,6 +50,8 @@ export async function createWorld() {
     },
     // Fake Vibe Developer Platform: report rows, how many polls before READY, and every request seen
     slashReplies: [], // bodies posted to a slash command's response_url
+    slackCalls: [], // every Slack Web API call: { method, ...params }
+    slackThreads: {}, // 'channel:thread_ts' -> people's messages in that thread, for conversations.replies
     vibe: { rows: [], pollsUntilReady: 1, advertisers: ['adv-1'], tokenError: null, requests: [] },
     anthropic: { reply: '• Orders rose 25% on meta / paid-social.\n• Suggested action: keep the top ad running.', requests: [] },
     slackPosts: [], // { ts, text, blocks }
@@ -88,9 +90,10 @@ export async function createWorld() {
     if (url.startsWith('https://slack.com/api/')) {
       const method = url.split('/api/')[1];
       const p = Object.fromEntries(new URLSearchParams(init.body));
+      w.slackCalls.push({ method, ...p });
       if (w.slackFail[method]) return json({ ok: false, error: w.slackFail[method] });
       if (method === 'chat.postMessage') {
-        const post = { ts: String(++ts), channel: p.channel, text: p.text, blocks: JSON.parse(p.blocks || '[]') };
+        const post = { ts: String(++ts), channel: p.channel, thread_ts: p.thread_ts, text: p.text, blocks: JSON.parse(p.blocks || '[]') };
         w.slackPosts.push(post);
         return json({ ok: true, ts: post.ts });
       }
@@ -98,6 +101,12 @@ export async function createWorld() {
         w.slackEdits.push(p.ts);
         Object.assign(w.slackPosts.find((m) => m.ts === p.ts) || {}, { text: p.text, blocks: JSON.parse(p.blocks || '[]') });
         return json({ ok: true });
+      }
+      if (method === 'conversations.replies') {
+        // the people's messages in the thread (w.slackThreads) plus the bell's own posts in it
+        const people = w.slackThreads[`${p.channel}:${p.ts}`] || [];
+        const bell = w.slackPosts.filter((m) => m.channel === p.channel && m.thread_ts === p.ts).map((m) => ({ ...m, user: 'UBELL', bot_id: 'B1' }));
+        return json({ ok: true, messages: [...people, ...bell] });
       }
       if (method === 'conversations.history') {
         return json({ ok: true, has_more: false, messages: [...w.slackPosts].reverse().map((m) => ({ ...m, bot_id: 'B1' })) });

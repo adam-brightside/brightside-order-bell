@@ -15,6 +15,7 @@ import { handleOuterSignalWebhook, profilesCheck } from './outersignal.js';
 import { handleSlashCommand, runSlashQueue } from './slash.js';
 import { handleBrief } from './brief.js';
 import { answerQuestion } from './ask.js';
+import { handleSlackEvent, runChatQueue } from './chat.js';
 import { localParts, localYmd as ymdIn } from './dashboard.js';
 import { hasShopifyCreds, getShopifyToken, fetchJourney, fetchRecentOrders, graphqlEndpoint, fallbackMethodLabel } from './shopify.js';
 
@@ -30,6 +31,10 @@ const worker = {
       return handleSpendIngest(request, env);
     }
     // /bell slash command from Slack: runs an admin route on the caller's behalf, as if with the admin key
+    // Chat: Slack Events API (@mentions, DMs, replies in the bell's threads)
+    if (request.method === 'POST' && url.pathname === '/slack/events') {
+      return handleSlackEvent(request, env, ctx);
+    }
     if (request.method === 'POST' && url.pathname === '/slack/command') {
       return handleSlashCommand(request, env, ctx, runAdminAs(env, ctx));
     }
@@ -171,6 +176,7 @@ const worker = {
     if (event.cron !== '0 * * * *') {
       await processPending(env); // every minute: ring the bell for held orders
       await runSlashQueue(env, runAdminAs(env, ctx)).catch((e) => console.error('slash queue failed', e.message));
+      await runChatQueue(env, runAdminAs(env, ctx)).catch((e) => console.error('chat queue failed', e.message));
       if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
         if (hasShopifyCreds(env)) await catchUpMissedOrders(env, 2).catch((e) => console.error('Catch-up failed:', e.message));
         const now = new Date(event.scheduledTime);

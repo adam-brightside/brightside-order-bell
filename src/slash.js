@@ -37,7 +37,7 @@ export function helpText() {
 }
 
 // Returns null when the request is genuinely from Slack, else the reason it was rejected (logged, never the secret).
-async function verifySlack(request, raw, env) {
+export async function verifySlack(request, raw, env) {
   const ts = request.headers.get('x-slack-request-timestamp');
   const sig = request.headers.get('x-slack-signature') || '';
   if (!env.SLACK_SIGNING_SECRET) return 'SLACK_SIGNING_SECRET is not set';

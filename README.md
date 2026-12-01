@@ -110,6 +110,11 @@ Every 5 minutes, and hourly over the last 48 hours, the Worker asks Shopify for 
 ## Source grouping
 Sources and mediums are lowercased, and any non-organic Meta traffic (`facebook / paid`, `fb / <campaign>`, `ig / cpc`, …) is filed as `meta / paid-social` so the tallies add up. The raw tags stay in each order's Full URL.
 
+## Chat with the bell in Slack
+@mention the bell in a channel it's in, send it a direct message, or reply in a thread it's answering (no @ needed). It reacts with 👀, posts a placeholder, and the every-minute job replaces it with the answer (usually within a minute). It reads the thread so far for context, uses the same read-only tools as `/bell ask`, and in chat can also update the business brief and run the health checks when asked. Only members in `SLACK_COMMAND_USERS` get answers; others get a private note.
+
+Setup in the Slack app (the one whose bot token the bell uses): **Event Subscriptions** on, Request URL `https://<worker>/slack/events`, bot events `app_mention`, `message.im`, `message.channels` (and `message.groups` for private channels); **OAuth & Permissions** scopes `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `reactions:write`, `chat:write`; **App Home → Messages Tab** on with "Allow users to send … messages"; then reinstall the app.
+
 ## /bell slash command
 `/bell ask <question>`, `/bell brief`, `/bell digest`, `/bell profiles`, `/bell spend`, `/bell orders 72`, `/bell recheck 21`, `/bell fixslack 21`, `/bell normalize`, `/bell refresh`, `/bell test`, `/bell syncsheet`, `/bell shopify`; `/bell help` lists them. The bell checks Slack's signature on every request (`SLACK_SIGNING_SECRET`), runs only for member IDs in `SLACK_COMMAND_USERS`, answers within Slack's 3 seconds, and posts the result to the caller only.
 
