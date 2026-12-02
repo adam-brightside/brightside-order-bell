@@ -28,7 +28,7 @@ NO_ORDER_ALERT_HOURS = "12"                       # waking hours (7am-11pm) with
 # ALERT_CHANNEL_ID  = ""                          # optional: send alerts to a different channel than the digest
 META_AD_ACCOUNT_ID  = "1725014451996744"                        # Meta ad account ID (digits) for spend/ROAS; blank = Meta off
 KLAVIYO_CONVERSION_METRIC_ID = "S4BKGy"         # Klaviyo's Shopify "Placed Order" metric
-SLACK_COMMAND_USERS = "U013XPP2JBV"                        # Slack member IDs allowed to run /bell, comma-separated (blank = nobody)
+SLACK_COMMAND_USERS = "U013XPP2JBV,U09D3C4SHTL,U03DL2TKF6H"                        # Slack member IDs allowed to run /bell, comma-separated (blank = nobody)
 # VIBE_ADVERTISER_ID = ""                        # optional: Vibe advertiser ID(s); default = all the app can see
 
 # Secrets (set with `npx wrangler secret put NAME`, never commit):
