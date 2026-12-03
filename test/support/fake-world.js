@@ -46,7 +46,7 @@ export async function createWorld() {
     // Fake Klaviyo reporting: values-report results per kind, and names by ID
     klaviyo: { campaign: [], flow: [], names: {}, requests: [], error: null,
       metrics: [], // [{ id, name, integration }] for the metrics list
-      counts: {}, // metric id -> daily counts returned by metric-aggregates (same for both weeks)
+      counts: {}, // metric id -> daily counts returned by metric-aggregates (the same every week)
     },
     // Fake Vibe Developer Platform: report rows, how many polls before READY, and every request seen
     slashReplies: [], // bodies posted to a slash command's response_url
@@ -131,8 +131,17 @@ export async function createWorld() {
         return json({ data: w.klaviyo.metrics.map((m) => ({ type: 'metric', id: m.id, attributes: { name: m.name, integration: { name: m.integration } } })), links: { next: null } });
       }
       if (path === 'metric-aggregates/') {
-        const id = JSON.parse(init.body).data.attributes.metric_id;
-        return json({ data: { attributes: { dates: [], data: [{ dimensions: [], measurements: { count: w.klaviyo.counts[id] || [] } }] } } });
+        // One bucket per day in the filter range; counts[id] are the daily counts of every week (day 1, day 2, ...).
+        const { metric_id: id, filter } = JSON.parse(init.body).data.attributes;
+        const from = /datetime,([\d-]+)T/.exec(filter[0])[1];
+        const to = /datetime,([\d-]+)T/.exec(filter[1])[1];
+        const dates = [];
+        const count = [];
+        for (let d = new Date(`${from}T00:00:00Z`), i = 0; d.toISOString().slice(0, 10) < to; d.setUTCDate(d.getUTCDate() + 1), i++) {
+          dates.push(`${d.toISOString().slice(0, 10)}T00:00:00-05:00`);
+          count.push((w.klaviyo.counts[id] || [])[i % 7] || 0);
+        }
+        return json({ data: { attributes: { dates, data: [{ dimensions: [], measurements: { count } }] } } });
       }
       const report = /^(campaign|flow)-values-reports\//.exec(path);
       if (report) return json({ data: { attributes: { results: w.klaviyo[report[1]] } } });

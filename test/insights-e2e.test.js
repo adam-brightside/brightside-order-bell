@@ -109,7 +109,27 @@ test('site funnel and list growth come from Klaviyo, preferring Shopify\'s copy 
   assert.match(text, /SMS \+n\/a/, 'a metric the account lacks shows as n/a, not 0');
   const agg = w.klaviyo.requests.filter((r) => r.path === 'metric-aggregates/').map((r) => r.body.data.attributes);
   assert.ok(agg.every((a) => a.timezone === 'America/New_York'));
-  assert.ok(agg.some((a) => a.filter[0] === 'greater-or-equal(datetime,2026-11-23T00:00:00)' && a.filter[1] === 'less-than(datetime,2026-11-30T00:00:00)'));
+  assert.ok(agg.every((a) => a.filter[0] === 'greater-or-equal(datetime,2026-11-02T00:00:00)' && a.filter[1] === 'less-than(datetime,2026-11-30T00:00:00)'),
+    'one request per metric covers the last four weeks');
+  assert.doesNotMatch(text, /Subscriptions \(Skio\)/, 'no Skio metrics, no subscription section');
+});
+
+test('Skio subscription events from Klaviyo: week, week before, last 4 weeks, and a failed-payment flag', { skip }, async () => {
+  const w = await insightsWorld();
+  Object.assign(w.env, { KLAVIYO_API_KEY: 'pk_test', KLAVIYO_CONVERSION_METRIC_ID: 'S4BKGy', ANTHROPIC_API_KEY: 'sk-test' });
+  w.klaviyo.metrics = [
+    { id: 'NEW', name: 'Skio: New Subscription Created', integration: 'API' },
+    { id: 'CAN', name: 'Skio: Subscription Cancelled', integration: 'API' },
+    { id: 'REN', name: 'Skio: Subscription Renewed', integration: 'API' },
+    { id: 'FAIL', name: 'Skio: Billing Attempt Failed', integration: 'API' },
+  ];
+  w.klaviyo.counts = { NEW: [3, 1], CAN: [1, 1], REN: [2, 2], FAIL: [1, 1] };
+  const text = await digestText(w);
+  assert.match(text, /\*Subscriptions \(Skio\):\* \+4 new · −2 cancelled · net \+2 · 4 renewals · 2 failed payments/);
+  assert.match(text, /Last 4 weeks: \+16 · −8 · 16 renewals · 8 failed \(33\.3% of charges\)/);
+  const facts = JSON.stringify(w.anthropic.requests.at(-1)?.body || {});
+  assert.match(facts, /subscriptions_skio/);
+  assert.match(facts, /Failed subscription payments: 8 renewal charges failed/);
 });
 
 async function vibeWorld() {

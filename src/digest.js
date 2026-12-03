@@ -142,6 +142,25 @@ function siteFacts(site) {
       checkout_to_order_rate: rate(l.placed_order, l.checkout_started), prior_week_checkout_to_order_rate: rate(p.placed_order, p.checkout_started),
     };
   }
+  if (l.sub_new != null || l.sub_renewed != null) {
+    const f = site.four_weeks || {};
+    const n = (x) => x ?? 0;
+    const net = (w) => n(w.sub_new) + n(w.sub_reactivated) - n(w.sub_cancelled);
+    out.subscriptions_skio = {
+      new_subscriptions: n(l.sub_new), prior_week_new_subscriptions: n(p.sub_new),
+      cancellations: n(l.sub_cancelled), prior_week_cancellations: n(p.sub_cancelled),
+      net_change: net(l), prior_week_net_change: net(p),
+      renewals: n(l.sub_renewed), prior_week_renewals: n(p.sub_renewed),
+      failed_payments: n(l.sub_billing_failed), prior_week_failed_payments: n(p.sub_billing_failed),
+      paused: n(l.sub_paused), skipped: n(l.sub_skipped), reactivated: n(l.sub_reactivated),
+      last_4_weeks: {
+        new_subscriptions: n(f.sub_new), cancellations: n(f.sub_cancelled), net_change: net(f),
+        renewals: n(f.sub_renewed), failed_payments: n(f.sub_billing_failed),
+        failed_payment_share: rate(n(f.sub_billing_failed), n(f.sub_renewed) + n(f.sub_billing_failed)),
+        cancellations_per_new: rate(n(f.sub_cancelled), n(f.sub_new)),
+      },
+    };
+  }
   if (l.email_subscribes != null || l.sms_subscribes != null) {
     out.list_growth = {
       email_subscribes: l.email_subscribes ?? 'n/a', prior_week_email_subscribes: p.email_subscribes ?? 'n/a',
@@ -224,6 +243,13 @@ function marketingFacts(d, m) {
       if (c.bell_orders) out.opportunities.push(`Email that sold: "${c.name}" brought ${c.bell_orders} tracked order${c.bell_orders === 1 ? '' : 's'} (${c.bell_revenue})`);
       else if (c.recipients >= 500 && parseFloat(c.click_rate) < 0.5) out.opportunities.push(`Low clicks: "${c.name}" reached ${c.recipients} people and ${c.click_rate} clicked`);
     }
+  }
+  const f4 = d.site?.four_weeks;
+  if (f4 && f4.sub_billing_failed >= 3 && f4.sub_billing_failed >= 0.2 * (f4.sub_renewed + f4.sub_billing_failed)) {
+    out.opportunities.push(`Failed subscription payments: ${f4.sub_billing_failed} renewal charges failed in the last 4 weeks against ${f4.sub_renewed} that went through (check Skio's payment-retry and card-update emails)`);
+  }
+  if (f4 && f4.sub_new >= 5 && f4.sub_cancelled >= 0.5 * f4.sub_new) {
+    out.opportunities.push(`Subscription churn: ${f4.sub_cancelled} cancellations against ${f4.sub_new} new subscriptions in the last 4 weeks (look at when in the subscription people cancel, and why)`);
   }
   out.opportunities = [...out.opportunities, ...(d.metaAds.meta_ad_flags || [])].slice(0, 10);
   return out;
@@ -319,10 +345,13 @@ export function renderMarketing(f) {
       ...(f.email.top_flows.length ? ['*Top flows*', ...f.email.top_flows.map((x) => `• ${esc(x.name)}: ${x.recipients} sent · ${x.click_rate} clicked · Klaviyo credits ${x.klaviyo_orders} (${x.klaviyo_revenue})`)] : []),
     ].join('\n'));
   }
-  if (f.site_funnel || f.list_growth) {
+  if (f.site_funnel || f.list_growth || f.subscriptions_skio) {
     const s = f.site_funnel;
     const g = f.list_growth;
+    const sub = f.subscriptions_skio;
     blocks.push([
+      ...(sub ? [`*Subscriptions (Skio):* +${sub.new_subscriptions} new · −${sub.cancellations} cancelled · net ${sub.net_change >= 0 ? '+' : ''}${sub.net_change} · ${sub.renewals} renewals · ${sub.failed_payments} failed payments`,
+        `• Week before: +${sub.prior_week_new_subscriptions} · −${sub.prior_week_cancellations} · ${sub.prior_week_renewals} renewals · ${sub.prior_week_failed_payments} failed  |  Last 4 weeks: +${sub.last_4_weeks.new_subscriptions} · −${sub.last_4_weeks.cancellations} · ${sub.last_4_weeks.renewals} renewals · ${sub.last_4_weeks.failed_payments} failed (${sub.last_4_weeks.failed_payment_share} of charges)`] : []),
       ...(s ? ['*Site funnel* (Klaviyo events)',
         `• Product views ${s.product_views} → add to cart ${s.add_to_carts} (${s.view_to_cart_rate}) → checkout ${s.checkouts_started} (${s.cart_to_checkout_rate}) → orders ${s.orders_placed} (${s.checkout_to_order_rate})`,
         `• Week before: ${s.prior_week_product_views} → ${s.prior_week_add_to_carts} (${s.prior_week_view_to_cart_rate}) → ${s.prior_week_checkouts_started} (${s.prior_week_cart_to_checkout_rate}) → ${s.prior_week_orders_placed} (${s.prior_week_checkout_to_order_rate})`] : []),
@@ -365,6 +394,7 @@ What the JSON can hold (a section is missing when its source isn't connected):
 - weekly_trend: the last weeks, oldest first. Use it to tell a real shift from normal week-to-week noise.
 - paid_media: spend per platform and campaign. ROAS = revenue the store tracked from that platform's tagged visits ÷ its spend. MER = all online revenue ÷ all ad spend. "platform_reported_*" figures are the platform's own claims, overlap with other channels, and must never be added to store revenue.
 - email (Klaviyo campaigns and flows), site_funnel, list_growth
+- subscriptions_skio: Skio subscription events (new, cancelled, renewals, failed payments, pauses, skips, reactivations) for the week, the week before and the last 4 weeks. Renewal orders also show up among the week's orders, usually with no visit data; weekly counts are small, so lean on the 4-week figures.
 - buyers (OuterSignal): new vs returning customers overall and by channel, and the buyer mix. It covers only profiled orders.
 - product_mix, discounts, subscriptions, top_landing_pages, orders_by_weekday, orders_by_time_of_day
 - meta_ads: the top Meta ads by spend with click-through (CTR), cost per click (CPC), cost per thousand views (CPM), frequency (times each person saw it), orders the store tracked to the ad, and Meta's own purchase count (overlaps other channels). Use it to name the creatives to scale, refresh or stop, and to spot ads that get clicks but no orders (a landing page or offer problem rather than a creative one).
