@@ -1,6 +1,7 @@
 // Brightside Order Bell — Cloudflare Worker
 // Shopify orders/create webhook → Slack bell message + running tally tab
 
+import { trafficCheck } from './traffic.js';
 import { resolveAttribution } from './utm.js';
 import { postOrderMessage, updateOrderMessage, slackApi, prettyDate } from './slack.js';
 import { parseLandingUrl, normalizeChannel } from './utm.js';
@@ -119,6 +120,10 @@ const worker = {
                 : `${r.remaining} more to edit — run this command again.`,
           ].filter(Boolean);
           return new Response(lines.join('\n'));
+        }
+        if (url.pathname === '/admin/traffic-check') {
+          // Read-only: Shopify scopes and a few ShopifyQL traffic queries, to confirm what the store returns.
+          return new Response(await trafficCheck(env));
         }
         if (url.pathname === '/admin/orders-check') {
           // Read-only: lists Shopify's recent orders and what the bell did with each (?hours=48).

@@ -78,7 +78,7 @@ export async function getShopifyToken(env, forceRefresh = false) {
   }
   const expiresAt = Date.now() + Math.max(60, (Number(j.expires_in) || 3600) - 300) * 1000; // refresh 5 min early
   await env.DB.prepare("INSERT INTO meta (key, value) VALUES ('shopify_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-    .bind(JSON.stringify({ token: j.access_token, expiresAt })).run();
+    .bind(JSON.stringify({ token: j.access_token, expiresAt, scope: j.scope || '' })).run();
   console.log(`Got Shopify token (scopes: ${j.scope}, expires in ${j.expires_in}s)`);
   return j.access_token;
 }

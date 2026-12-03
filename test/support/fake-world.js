@@ -49,6 +49,8 @@ export async function createWorld() {
       counts: {}, // metric id -> daily counts returned by metric-aggregates (the same every week)
     },
     // Fake Vibe Developer Platform: report rows, how many polls before READY, and every request seen
+    // Fake ShopifyQL: query text -> { tableData, parseErrors } (or { errors } for a GraphQL error)
+    shopifyql: () => ({ tableData: { columns: [], rows: [] }, parseErrors: [] }),
     slashReplies: [], // bodies posted to a slash command's response_url
     slackCalls: [], // every Slack Web API call: { method, ...params }
     slackThreads: {}, // 'channel:thread_ts' -> people's messages in that thread, for conversations.replies
@@ -70,9 +72,13 @@ export async function createWorld() {
 
   globalThis.fetch = async (url, init = {}) => {
     url = String(url);
-    if (url.includes('/admin/oauth/access_token')) return json({ access_token: 'tok', scope: 'read_orders', expires_in: 86399 });
+    if (url.includes('/admin/oauth/access_token')) return json({ access_token: 'tok', scope: w.shopifyScope || 'read_orders', expires_in: 86399 });
     if (url.includes('/graphql.json')) {
       const { query, variables } = JSON.parse(init.body);
+      if (query.includes('shopifyqlQuery')) {
+        const r = w.shopifyql(variables.q);
+        return json(r.errors ? r : { data: { shopifyqlQuery: r } });
+      }
       if (query.includes('orders(first')) {
         const nodes = [...w.shopifyOrders].sort((a, b) => b.created_at.localeCompare(a.created_at)).map((o) => ({
           id: o.admin_graphql_api_id, legacyResourceId: String(o.id), name: o.name, createdAt: o.created_at,
