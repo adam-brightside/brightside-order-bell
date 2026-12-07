@@ -30,6 +30,9 @@ META_AD_ACCOUNT_ID  = "1725014451996744"                        # Meta ad accoun
 KLAVIYO_CONVERSION_METRIC_ID = "S4BKGy"         # Klaviyo's Shopify "Placed Order" metric
 SLACK_COMMAND_USERS = "U013XPP2JBV,U09D3C4SHTL,U03DL2TKF6H"                        # Slack member IDs allowed to run /bell, comma-separated (blank = nobody)
 # VIBE_ADVERTISER_ID = ""                        # optional: Vibe advertiser ID(s); default = all the app can see
+# GSC_SITE_URL      = ""                          # Search Console property, e.g. "sc-domain:drinkbrightside.com" (/bell seo lists them)
+# GA4_PROPERTY_ID   = ""                          # GA4 property ID (digits)
+BRAND_TERMS         = "brightside,otb"            # searches containing these words count as branded
 
 # Secrets (set with `npx wrangler secret put NAME`, never commit):
 #   SLACK_BOT_TOKEN, SHOPIFY_WEBHOOK_SECRET, ADMIN_KEY
@@ -38,6 +41,7 @@ SLACK_COMMAND_USERS = "U013XPP2JBV,U09D3C4SHTL,U03DL2TKF6H"                     
 #   INGEST_KEY (shared with the Google Ads script, for POST /ingest/spend)
 #   VIBE_CLIENT_ID + VIBE_CLIENT_SECRET (Vibe Developer Platform app, client credentials, reporting:read + advertisers:read)
 #   SLACK_SIGNING_SECRET (Slack app > Basic Information > Signing Secret, for /bell)
+#   GOOGLE_SERVICE_ACCOUNT_JSON (Google Cloud service account key file, for Search Console + GA4)
 #   OUTERSIGNAL_WEBHOOK_SECRET (the Signing Secret on the OuterSignal Playbook webhook to /ingest/outersignal)
 #   SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET (optional, Dev Dashboard app with read_orders)
 

@@ -11,7 +11,7 @@ import { money } from './slack.js';
 const ASK_MODEL = 'claude-sonnet-5-5';
 const MAX_TURNS = 10;
 const ROW_LIMIT = 200;
-const TABLES = new Set(['orders', 'ad_spend', 'order_profiles', 'digest_history', 'site_traffic']);
+const TABLES = new Set(['orders', 'ad_spend', 'order_profiles', 'digest_history', 'site_traffic', 'search_daily', 'search_queries', 'search_pages', 'ga4_channels', 'ga4_organic_pages']);
 
 const SYSTEM = `You are the growth analyst for On the Brightside, a small direct-to-consumer brand selling zero-sugar, zero-calorie "feel-good" canned drinks online (12- and 24-packs, a 4-pack sampler, and subscriptions through Skio). A teammate asked you a question in Slack. Answer it from the data, using the tools.
 
@@ -20,6 +20,8 @@ Data you can query with query_data (read-only SQL, SQLite dialect):
 - ad_spend: platform ('meta', 'google' or 'vibe'), date (YYYY-MM-DD), campaign_id, campaign_name, spend_cents, impressions, clicks, platform_purchases and platform_revenue_cents (the platform's own claims, which overlap other channels), extra (JSON).
 - order_profiles: OuterSignal profile per order: order_name (joins orders.name), age, gender, state, country, persona, occupation, order_count (1 = a new customer), total_spent_cents. Covers only some orders.
 - site_traffic: Shopify's own site sessions per day and visit source: date (YYYY-MM-DD, store time), referrer_source (Shopify's group: direct, social, search, email, unknown...), utm_source, utm_medium, utm_campaign ('' when the visit wasn't tagged; lowercase source/medium), sessions, cart_sessions (added to cart), checkout_sessions (reached checkout), completed_sessions (completed checkout); a day with no visits has one zero row with referrer_source '(no visits)'. Every visit is counted here, not just ones that bought, so it gives conversion rates by source (completed_sessions / sessions). Meta paid traffic is utm_source 'facebook', utm_medium 'paid'.
+- search_daily, search_queries, search_pages: Google Search Console per day (date YYYY-MM-DD): clicks, impressions and position (average ranking, 1 = top; average it across rows weighted by impressions: SUM(position * impressions) / SUM(impressions)). search_queries has query (lowercase, top 1,000 searches a day; Google hides rare searches, so query totals are below search_daily's), search_pages has page (path like /products/x).
+- ga4_channels: GA4 per day and channel (Organic Search, Paid Social, Direct, Email...): sessions, engaged_sessions, engagement_seconds, key_events, revenue_cents (GA4's own revenue tracking, not store orders). ga4_organic_pages: the same per landing page (page) for Organic Search visits only.
 - digest_history: week_start, facts (the JSON the weekly digest used), commentary (the analysis posted that week).
 Money columns are stored in cents, but query results come back in dollars: any result column whose name ends in _cents is returned as a dollar amount like "$1,234.56" under the same name without _cents. So name every money result you compute with an _cents suffix (for example SUM(total_cents) AS revenue_cents) and it will arrive formatted. Do totals, comparisons and ratios in SQL (SUM, ROUND, ...) and quote the result as returned.
 Always write money as dollars and cents, like $1,234.56; never as a number of cents.
@@ -35,7 +37,7 @@ Answer in plain language for a founder who isn't a data analyst:
 const TOOLS = [
   {
     name: 'query_data',
-    description: 'Run one read-only SQL SELECT (SQLite) against the orders, ad_spend, order_profiles, site_traffic and digest_history tables. Returns up to 200 rows as JSON.',
+    description: 'Run one read-only SQL SELECT (SQLite) against the data tables listed in your instructions (orders, ad_spend, order_profiles, site_traffic, search_*, ga4_*, digest_history). Returns up to 200 rows as JSON.',
     input_schema: {
       type: 'object',
       properties: { sql: { type: 'string', description: 'A single SELECT (or WITH ... SELECT) statement.' } },
@@ -99,7 +101,7 @@ export function checkSql(sql) {
   const ctes = new Set([...s.matchAll(/(?:\bwith|,)\s*([A-Za-z_]\w*)\s+as\s*\(/gi)].map((m) => m[1].toLowerCase()));
   for (const m of s.matchAll(/\b(?:from|join)\s+([A-Za-z_]\w*)/gi)) {
     const t = m[1].toLowerCase();
-    if (!TABLES.has(t) && !ctes.has(t)) throw new Error(`table "${m[1]}" is not available (use orders, ad_spend, order_profiles, site_traffic or digest_history)`);
+    if (!TABLES.has(t) && !ctes.has(t)) throw new Error(`table "${m[1]}" is not available (use orders, ad_spend, order_profiles, site_traffic, the search_* and ga4_* tables, or digest_history)`);
   }
   return `SELECT * FROM (${s}) LIMIT ${ROW_LIMIT}`;
 }

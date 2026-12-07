@@ -8,6 +8,7 @@ import { syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek, siteWeeks } from './klaviyo.js';
 import { syncTraffic, trafficWeek } from './traffic.js';
 import { relabelCantripEmail } from './cantrip.js';
+import { seoWeeks, seoFacts, seoFlags } from './seo.js';
 import { orderInsights } from './insights.js';
 import { buyerFacts } from './outersignal.js';
 import { getBrief } from './brief.js';
@@ -112,8 +113,12 @@ export async function computeDigest(env, now = new Date()) {
   if (email.error) notes.push(`Klaviyo email stats could not be loaded (${email.error}).`);
   if (site.error) notes.push(`Klaviyo site and list stats could not be loaded (${site.error}).`);
   const trend = await weeklyTrend(env, weeks);
+  const seo = seoFacts(env, await seoWeeks(env, weeks).catch((e) => {
+    notes.push(`Google search and GA4 figures could not be loaded (${e.message}).`);
+    return {};
+  }), { change, pct, money: money_ });
   return { weeks, last, prior, channels, campaigns, ads, spend: { last: spendLast, prior: spendPrior }, email, emailOrders,
-    site, traffic, insights, buyers, metaAds: metaAds.error ? {} : metaAds, trend, notes, currency: env.CURRENCY || 'USD' };
+    site, traffic, seo, insights, buyers, metaAds: metaAds.error ? {} : metaAds, trend, notes, currency: env.CURRENCY || 'USD' };
 }
 
 const TREND_WEEKS = 6;
@@ -292,7 +297,7 @@ function marketingFacts(d, m) {
   if (f4 && f4.sub_new >= 5 && f4.sub_cancelled >= 0.5 * f4.sub_new) {
     out.opportunities.push(`Subscription churn: ${f4.sub_cancelled} cancellations against ${f4.sub_new} new subscriptions in the last 4 weeks (look at when in the subscription people cancel, and why)`);
   }
-  out.opportunities = [...out.opportunities, ...(d.metaAds.meta_ad_flags || [])].slice(0, 10);
+  out.opportunities = [...out.opportunities, ...seoFlags(d.seo || {}), ...(d.metaAds.meta_ad_flags || [])].slice(0, 10);
   return out;
 }
 
@@ -329,6 +334,7 @@ export function digestFacts(d) {
     top_ads: d.ads.map(group),
     ...marketingFacts(d, m),
     ...trafficFacts(d.traffic),
+    ...(d.seo || {}),
     ...siteFacts(d.site),
     ...withoutNotes(d.insights),
     ...d.buyers,
@@ -397,6 +403,18 @@ export function renderMarketing(f) {
       ...t.by_source.slice(0, 6).map((c) => `• ${esc(c.source)}: ${c.sessions} visits (${c.sessions_change}) · ${c.completed_checkout} bought (${c.conversion_rate})`),
     ].join('\n'));
   }
+  if (f.search_google || f.ga4) {
+    const g = f.search_google;
+    const a = f.ga4;
+    const organic = a?.channels.find((c) => c.channel === 'Organic Search');
+    blocks.push([
+      ...(g ? [`*Google search* (Search Console): ${g.clicks} clicks (${g.clicks_change} vs ${g.prior_week_clicks}) · ${g.impressions} impressions (${g.impressions_change}) · CTR ${g.ctr} · avg position ${g.average_position} (was ${g.prior_week_average_position})`,
+        `• Brand searches ${g.branded_search_clicks} clicks (week before ${g.prior_week_branded_search_clicks}) · other searches ${g.non_branded_search_clicks} (week before ${g.prior_week_non_branded_search_clicks})`,
+        ...(g.top_non_branded_queries.length ? [`• Top non-brand searches: ${g.top_non_branded_queries.slice(0, 5).map((q) => `"${esc(q.query)}" ${q.clicks} (pos ${q.position})`).join(' · ')}`] : []),
+        ...(g.ranking_opportunities_last_4_weeks.length ? [`• Near page one (4 weeks): ${g.ranking_opportunities_last_4_weeks.slice(0, 4).map((q) => `"${esc(q.query)}" ${q.impressions} views, pos ${q.position}, ${q.clicks} clicks`).join(' · ')}`] : [])] : []),
+      ...(a ? [`*GA4:* ${organic ? `organic search ${organic.sessions} sessions (${organic.sessions_change}), ${organic.engagement_rate} engaged · ` : ''}site engagement rate ${a.site_engagement_rate}`] : []),
+    ].join('\n'));
+  }
   if (f.site_funnel || f.list_growth || f.subscriptions_skio) {
     const s = f.site_funnel;
     const g = f.list_growth;
@@ -447,6 +465,8 @@ What the JSON can hold (a section is missing when its source isn't connected):
 - weekly_trend: the last weeks, oldest first. Use it to tell a real shift from normal week-to-week noise.
 - paid_media: spend per platform and campaign. ROAS = revenue the store tracked from that platform's tagged visits ÷ its spend. MER = all online revenue ÷ all ad spend. "platform_reported_*" figures are the platform's own claims, overlap with other channels, and must never be added to store revenue.
 - site_traffic: Shopify's own count of every site visit (session), the full funnel (visits → added to cart → reached checkout → completed checkout) for the week and the week before, visits and conversion rate by source (UTM source / medium, or Shopify's referrer group for untagged visits), and the campaigns that brought the most visits. This is the top of the funnel: use it to say whether a channel's problem is too few visits or visits that don't buy, and where in the funnel people drop off. Paid cost per visit = that platform's spend ÷ its visits.
+- search_google (Search Console): Google search clicks, impressions, click-through rate (CTR) and average ranking position for the week and the week before; branded (searches containing brand_terms) vs other searches; top queries, biggest gains and drops; ranking_opportunities_last_4_weeks (non-brand searches where we rank 4–20 and are seen a lot but rarely clicked: the cheapest SEO wins, usually by improving or creating the page that matches the search); top pages from search. Position 1 is the top result; lower is better. Branded clicks mostly measure demand created elsewhere (ads, word of mouth); non-branded clicks are what SEO itself earns.
+- ga4: Google Analytics sessions, engagement rate and average engaged time by channel group, and the top landing pages for organic search. GA4's revenue and key events are GA4's own tracking and won't match the store's orders; use them to compare channels, not as sales.
 - email (Klaviyo campaigns and flows), site_funnel (Klaviyo's events; only covers visitors Klaviyo can identify, so prefer site_traffic for visit counts), list_growth
 - subscriptions_skio: Skio subscription events (new, cancelled, renewals, failed payments, pauses, skips, reactivations) for the week, the week before and the last 4 weeks. Renewal orders also show up among the week's orders, usually with no visit data; weekly counts are small, so lean on the 4-week figures.
 - buyers (OuterSignal): new vs returning customers overall and by channel, and the buyer mix. It covers only profiled orders.

@@ -3,6 +3,7 @@
 
 import { trafficCheck, syncTraffic, startTrafficBackfill, runTrafficBackfill } from './traffic.js';
 import { relabelCantripEmail } from './cantrip.js';
+import { seoCheck, startSeoBackfill, runSeoBackfill, seoConnected } from './seo.js';
 import { resolveAttribution } from './utm.js';
 import { postOrderMessage, updateOrderMessage, slackApi, prettyDate } from './slack.js';
 import { parseLandingUrl, normalizeChannel } from './utm.js';
@@ -138,6 +139,17 @@ const worker = {
           const hours = Number(url.searchParams.get('hours')) || 48;
           return new Response(await ordersCheck(env, hours));
         }
+        if (url.pathname === '/admin/seo-check') {
+          // Read-only: Google connection, what Search Console and GA4 return, and what's stored.
+          return new Response(await seoCheck(env));
+        }
+        if (url.pathname === '/admin/seo-sync') {
+          // Starts a background load of Search Console and GA4 history (?days=90, at most 480).
+          if (!seoConnected(env)) return new Response('Google not connected yet: see /bell seo.');
+          const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 90, 1), 480);
+          await startSeoBackfill(env, daysAgo(env, days), daysAgo(env, 1));
+          return new Response(`Started loading ${days} days of Google search and GA4 data in the background, about 4 days a minute (roughly ${Math.ceil(days / 4)} minutes). \`/bell seo\` shows progress.`);
+        }
         if (url.pathname === '/admin/cantrip-email') {
           // Re-reads our Klaviyo campaign list and files Klaviyo-tagged orders and visits whose campaign isn't ours
           // as cantrip / email. Safe to re-run.
@@ -201,6 +213,7 @@ const worker = {
       await runSlashQueue(env, runAdminAs(env, ctx)).catch((e) => console.error('slash queue failed', e.message));
       await runChatQueue(env, runAdminAs(env, ctx)).catch((e) => console.error('chat queue failed', e.message));
       await runTrafficBackfill(env).catch((e) => console.error('traffic backfill failed', e.message));
+      await runSeoBackfill(env).catch((e) => console.error('SEO backfill failed', e.message));
       if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
         if (hasShopifyCreds(env)) await catchUpMissedOrders(env, 2).catch((e) => console.error('Catch-up failed:', e.message));
         const now = new Date(event.scheduledTime);
@@ -231,6 +244,11 @@ const worker = {
       jobs.push(syncMetaSpend(env, daysAgo(env, 7), daysAgo(env, 0))); // daily refresh: Meta revises recent days
       jobs.push(syncTraffic(env, daysAgo(env, 3), daysAgo(env, 1)).then((r) => r.error && console.warn(`Traffic sync: ${r.error}`))
         .catch((e) => console.warn(`Traffic sync failed: ${e.message}`))); // Shopify sessions for the last few days
+      // Google's last few days get revised: queue them for the per-minute loader (unless a bigger load is running)
+      if (seoConnected(env)) {
+        jobs.push(env.DB.prepare("SELECT 1 FROM meta WHERE key = 'seo_backfill'").first()
+          .then((running) => running || startSeoBackfill(env, daysAgo(env, 6), daysAgo(env, 1))));
+      }
       if (vibeConnected(env)) jobs.push(syncVibeSpend(env, daysAgo(env, 14), daysAgo(env, 1))); // Vibe reports take minutes
     }
     const results = await Promise.allSettled(jobs);

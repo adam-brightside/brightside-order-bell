@@ -116,7 +116,7 @@ Sources and mediums are lowercased, and any non-organic Meta traffic (`facebook 
 Setup in the Slack app (the one whose bot token the bell uses): **Event Subscriptions** on, Request URL `https://<worker>/slack/events`, bot events `app_mention`, `message.im`, `message.channels` (and `message.groups` for private channels); **OAuth & Permissions** scopes `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `reactions:write`, `chat:write`; **App Home → Messages Tab** on with "Allow users to send … messages"; then reinstall the app.
 
 ## /bell slash command
-`/bell ask <question>`, `/bell brief`, `/bell digest`, `/bell profiles`, `/bell spend`, `/bell orders 72`, `/bell recheck 21`, `/bell fixslack 21`, `/bell normalize`, `/bell refresh`, `/bell test`, `/bell syncsheet`, `/bell shopify`, `/bell traffic`, `/bell trafficsync 60`, `/bell cantrip`; `/bell help` lists them. The bell checks Slack's signature on every request (`SLACK_SIGNING_SECRET`), runs only for member IDs in `SLACK_COMMAND_USERS`, answers within Slack's 3 seconds, and posts the result to the caller only.
+`/bell ask <question>`, `/bell brief`, `/bell digest`, `/bell profiles`, `/bell spend`, `/bell orders 72`, `/bell recheck 21`, `/bell fixslack 21`, `/bell normalize`, `/bell refresh`, `/bell test`, `/bell syncsheet`, `/bell shopify`, `/bell traffic`, `/bell trafficsync 60`, `/bell cantrip`, `/bell seo`, `/bell seosync 90`; `/bell help` lists them. The bell checks Slack's signature on every request (`SLACK_SIGNING_SECRET`), runs only for member IDs in `SLACK_COMMAND_USERS`, answers within Slack's 3 seconds, and posts the result to the caller only.
 
 Setup: in the Slack app, **Slash Commands → Create New Command**: command `/bell`, Request URL `https://<worker>/slack/command`; reinstall the app; put **Basic Information → Signing Secret** in the `SLACK_SIGNING_SECRET` secret and your member ID (profile → ⋮ → Copy member ID) in `SLACK_COMMAND_USERS`.
 
@@ -169,6 +169,8 @@ All are `POST` with header `x-admin-key: <ADMIN_KEY>`, or run them from Slack wi
 | `/admin/refresh` | Rebuilds the canvas |
 | `/admin/shopify-check` | Checks the Shopify token and runs the journey lookup on the last 5 orders |
 | `/admin/traffic-sync?days=60` | Starts a background load of Shopify sessions per day and visit source into `site_traffic`, about 5 days a minute (the last 3 days also refresh daily at 6am, and before each digest) |
+| `/admin/seo-check` | Google service account, Search Console properties it can see, a test query each for Search Console and GA4, and what's stored |
+| `/admin/seo-sync?days=90` | Starts a background load of Search Console and GA4 history (about 4 days a minute); the last 6 days reload every morning |
 | `/admin/cantrip-email` | Files Klaviyo-tagged orders and visits whose campaign isn't in our Klaviyo account (emails Cantrip sent that link here) as `cantrip / email`; also runs hourly |
 | `/admin/traffic-check` | Shows the Shopify app's scopes and runs a few ShopifyQL sessions/funnel queries (needs `read_reports`) |
 | `/admin/orders-check?hours=48` | Lists Shopify's recent orders with their `source_name` and whether each was rung, held, skipped or missed |

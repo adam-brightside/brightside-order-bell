@@ -68,6 +68,9 @@ export async function createWorld() {
     slackCalls: [], // every Slack Web API call: { method, ...params }
     slackThreads: {}, // 'channel:thread_ts' -> people's messages in that thread, for conversations.replies
     vibe: { rows: [], pollsUntilReady: 1, advertisers: ['adv-1'], tokenError: null, requests: [] },
+    // Fake Google: gsc(body) / ga4(body) return rows for a Search Console query / GA4 runReport
+    google: { requests: [], sites: [{ siteUrl: 'sc-domain:drinkbrightside.com', permissionLevel: 'siteRestrictedUser' }],
+      gsc: () => [], ga4: () => [], tokenError: null },
     anthropic: { reply: '• Orders rose 25% on meta / paid-social.\n• Suggested action: keep the top ad running.', requests: [] },
     slackPosts: [], // { ts, text, blocks }
     slackEdits: [],
@@ -171,6 +174,23 @@ export async function createWorld() {
       if (report) return json({ data: { attributes: { results: w.klaviyo[report[1]] } } });
       const id = /^(?:campaign|flow)s\/([^/]+)\//.exec(path)?.[1];
       return json({ data: { id, attributes: { name: w.klaviyo.names[id] || id } } });
+    }
+    if (url === 'https://oauth2.googleapis.com/token') {
+      const assertion = new URLSearchParams(String(init.body)).get('assertion');
+      w.google.requests.push({ url, assertion });
+      if (w.google.tokenError) return json({ error: 'invalid_grant', error_description: w.google.tokenError }, 400);
+      return json({ access_token: 'g-token', expires_in: 3600 });
+    }
+    if (url.startsWith('https://searchconsole.googleapis.com/') || url.startsWith('https://analyticsdata.googleapis.com/')) {
+      const body = init.body ? JSON.parse(init.body) : null;
+      w.google.requests.push({ url, body, auth: init.headers?.Authorization });
+      if (url.endsWith('/webmasters/v3/sites')) return json({ siteEntry: w.google.sites });
+      if (url.includes('/searchAnalytics/query')) {
+        const r = w.google.gsc(body);
+        return r.error ? json({ error: { message: r.error } }, r.status || 403) : json({ rows: r });
+      }
+      const r = w.google.ga4(body);
+      return r.error ? json({ error: { message: r.error } }, r.status || 403) : json({ rows: r });
     }
     if (url.startsWith('https://api.vibe.co/')) {
       const path = url.slice('https://api.vibe.co'.length);
