@@ -1,11 +1,16 @@
-import { test, beforeEach } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorld, sqliteAvailable } from './support/fake-world.js';
 
 const skip = !sqliteAvailable && 'needs Node 22.5+ (node:sqlite)';
-beforeEach(() => { console.log = () => {}; console.warn = () => {}; console.error = () => {}; });
-
 const MONDAY_8AM = new Date('2026-11-30T13:00:00Z'); // Mon Nov 30, 8am New York
+
+// The clock is pinned to that Monday so "last week" is always Nov 23–29, whatever today is.
+beforeEach(() => {
+  console.log = () => {}; console.warn = () => {}; console.error = () => {};
+  mock.timers.enable({ apis: ['Date'], now: MONDAY_8AM });
+});
+afterEach(() => mock.timers.reset());
 
 async function digestWorld() {
   const w = await createWorld();
