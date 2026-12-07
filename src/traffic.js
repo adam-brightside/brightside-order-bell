@@ -44,7 +44,9 @@ export async function trafficCheck(env) {
   }
   const synced = await env.DB.prepare(`SELECT MIN(date) AS first, MAX(date) AS last, COUNT(DISTINCT date) AS days FROM site_traffic`).first()
     .catch(() => null);
-  lines.push('', synced?.days ? `Stored traffic: ${synced.days} days (${synced.first} to ${synced.last}).` : 'Stored traffic: none yet (it syncs daily at 6am; /admin/traffic-sync?days=60 backfills).');
+  lines.push('', synced?.days ? `Stored traffic: ${synced.days} days (${synced.first} to ${synced.last}).` : 'Stored traffic: none yet (it syncs daily at 6am; /bell trafficsync 90 loads history).');
+  const status = await backfillStatus(env).catch(() => null);
+  if (status) lines.push(status);
   return lines.join('\n');
 }
 
@@ -100,7 +102,7 @@ async function fetchDay(env, d) {
 // (other than the last 3, which Shopify may still be filling in) are left alone, so a backfill that stopped
 // part-way picks up where it left off. Returns { days, rows, skipped, error?, stoppedAt? }: days saved
 // before an error are kept.
-export async function syncTraffic(env, start, end, { skipStored = false } = {}) {
+export async function syncTraffic(env, start, end, { skipStored = false, maxDays = 120 } = {}) {
   if (!YMD.test(start) || !YMD.test(end) || start > end) return { error: 'bad date range' };
   await env.DB.prepare(TRAFFIC_SCHEMA).run();
   const stored = new Set();
@@ -116,6 +118,7 @@ export async function syncTraffic(env, start, end, { skipStored = false } = {}) 
   let first = true;
   for (let d = start, n = 0; d <= end && n < 120; d = nextDay(d), n++) {
     if (stored.has(d)) { skipped++; continue; }
+    if (days >= maxDays) return { days, rows: saved, skipped, more: true };
     if (Date.now() - began > timing.budgetMs) return { days, rows: saved, skipped, stoppedAt: d, error: 'ran out of time' };
     if (!first) await sleep(timing.pauseMs);
     first = false;
@@ -137,6 +140,8 @@ export async function syncTraffic(env, start, end, { skipStored = false } = {}) 
       t.done += int(r.sessions_that_completed_checkout);
       merged.set(key, t);
     }
+    // A day with no visits still gets a zero row, so it counts as loaded
+    if (!merged.size) merged.set('none', { k: ['(no visits)', '', '', ''], s: 0, c: 0, ch: 0, done: 0 });
     const stmts = [env.DB.prepare('DELETE FROM site_traffic WHERE date = ?').bind(d)];
     for (const t of merged.values()) {
       stmts.push(env.DB.prepare(`INSERT INTO site_traffic (date, referrer_source, utm_source, utm_medium, utm_campaign,
@@ -160,8 +165,70 @@ export async function trafficWeek(env, w) {
   const total = await env.DB.prepare(`SELECT COUNT(DISTINCT date) AS days, ${sums} FROM site_traffic WHERE date BETWEEN ? AND ?`).bind(w.start, w.end).first();
   if (!total?.days) return null;
   const { results: channels } = await env.DB.prepare(`SELECT ${CHANNEL_SQL} AS channel, ${sums} FROM site_traffic
-    WHERE date BETWEEN ? AND ? GROUP BY channel ORDER BY sessions DESC`).bind(w.start, w.end).all();
+    WHERE date BETWEEN ? AND ? GROUP BY channel HAVING SUM(sessions) > 0 ORDER BY sessions DESC`).bind(w.start, w.end).all();
   const { results: campaigns } = await env.DB.prepare(`SELECT utm_campaign AS campaign, ${CHANNEL_SQL} AS channel, ${sums} FROM site_traffic
     WHERE date BETWEEN ? AND ? AND utm_campaign <> '' GROUP BY campaign, channel ORDER BY sessions DESC LIMIT 8`).bind(w.start, w.end).all();
   return { ...total, channels, campaigns };
+}
+
+// ---- Background backfill --------------------------------------------------------------------------------------
+// A long backfill can't run in one go (Cloudflare limits how long one run takes and how many requests it makes),
+// so /bell trafficsync just records the range, and the per-minute cron loads a few days at a time.
+const BACKFILL_KEY = 'traffic_backfill';
+const DAYS_PER_RUN = 5;
+
+export async function startTrafficBackfill(env, start, end) {
+  await env.DB.prepare(TRAFFIC_SCHEMA).run();
+  await env.DB.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .bind(BACKFILL_KEY, JSON.stringify({ start, end, started: new Date().toISOString() })).run();
+}
+
+async function backfillState(env) {
+  const row = await env.DB.prepare('SELECT value FROM meta WHERE key = ?').bind(BACKFILL_KEY).first();
+  return row ? JSON.parse(row.value) : null;
+}
+
+// Per-minute step. Returns what it did, or null when no backfill is running.
+export async function runTrafficBackfill(env) {
+  const b = await backfillState(env);
+  if (!b) return null;
+  const r = await syncTraffic(env, b.start, b.end, { skipStored: true, maxDays: DAYS_PER_RUN }).catch((e) => ({ error: e.message, days: 0 }));
+  if (r.error) {
+    b.lastError = r.error;
+    b.errors = (b.errors || 0) + 1;
+    if (b.errors >= 30 && !r.days) { // 30 failed minutes in a row: give up and say so in /bell traffic
+      b.gaveUp = true;
+    }
+  } else {
+    b.errors = 0;
+    delete b.lastError;
+  }
+  if (!r.error && !r.more) {
+    await env.DB.prepare('DELETE FROM meta WHERE key = ?').bind(BACKFILL_KEY).run();
+    await env.DB.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .bind('traffic_backfill_done', JSON.stringify({ start: b.start, end: b.end, finished: new Date().toISOString() })).run();
+    return { ...r, finished: true };
+  }
+  if (b.gaveUp) await env.DB.prepare('DELETE FROM meta WHERE key = ?').bind(BACKFILL_KEY).run();
+  else await env.DB.prepare('UPDATE meta SET value = ? WHERE key = ?').bind(JSON.stringify(b), BACKFILL_KEY).run();
+  if (b.gaveUp) {
+    await env.DB.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .bind('traffic_backfill_done', JSON.stringify({ start: b.start, end: b.end, gaveUp: b.lastError })).run();
+  }
+  return r;
+}
+
+// One line for /bell traffic.
+export async function backfillStatus(env) {
+  const b = await backfillState(env);
+  if (b) {
+    const { n } = await env.DB.prepare('SELECT COUNT(DISTINCT date) AS n FROM site_traffic WHERE date BETWEEN ? AND ?').bind(b.start, b.end).first();
+    const total = Math.round((Date.parse(b.end) - Date.parse(b.start)) / 86400000) + 1;
+    return `Backfill running: ${n} of ${total} days loaded (${b.start} to ${b.end}), about ${DAYS_PER_RUN} days a minute.${b.lastError ? ` Last attempt: ${b.lastError} (it keeps retrying).` : ''}`;
+  }
+  const row = await env.DB.prepare("SELECT value FROM meta WHERE key = 'traffic_backfill_done'").first();
+  if (!row) return null;
+  const d = JSON.parse(row.value);
+  return d.gaveUp ? `Last backfill (${d.start} to ${d.end}) stopped after repeated errors: ${d.gaveUp}. Run /bell trafficsync again to resume.`
+    : `Last backfill (${d.start} to ${d.end}) finished ${d.finished.slice(0, 16).replace('T', ' ')} UTC.`;
 }

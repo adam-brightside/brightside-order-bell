@@ -1,7 +1,7 @@
 // Brightside Order Bell — Cloudflare Worker
 // Shopify orders/create webhook → Slack bell message + running tally tab
 
-import { trafficCheck, syncTraffic } from './traffic.js';
+import { trafficCheck, syncTraffic, startTrafficBackfill, runTrafficBackfill } from './traffic.js';
 import { resolveAttribution } from './utm.js';
 import { postOrderMessage, updateOrderMessage, slackApi, prettyDate } from './slack.js';
 import { parseLandingUrl, normalizeChannel } from './utm.js';
@@ -128,13 +128,9 @@ const worker = {
         if (url.pathname === '/admin/traffic-sync') {
           // Backfills Shopify sessions per day and source (?days=60, at most 120). Read-only in Shopify.
           const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 30, 1), 120);
-          const r = await syncTraffic(env, daysAgo(env, days), daysAgo(env, 1), { skipStored: true }).catch((e) => ({ error: e.message }));
-          const already = r.skipped ? ` (${r.skipped} days were already saved)` : '';
-          if (r.stoppedAt) {
-            return new Response(`Traffic sync partly done: ${r.days} days saved${already}. Stopped at ${r.stoppedAt}: ${r.error}. Run the same command again in a few minutes to continue from there.`);
-          }
-          if (r.error) return new Response(`Traffic sync FAILED: ${r.error}${/rate.?limit|throttl/i.test(r.error) ? '. Shopify is limiting report queries; wait a few minutes and run it again.' : ''}`);
-          return new Response(`Traffic sync done: ${r.days} days loaded, ${r.rows} source rows saved${already}.`);
+          // Records the range; the per-minute cron loads a few days at a time (days already saved are skipped).
+          await startTrafficBackfill(env, daysAgo(env, days), daysAgo(env, 1));
+          return new Response(`Started loading ${days} days of Shopify site traffic in the background, about 5 days a minute (so roughly ${Math.ceil(days / 5)} minutes). \`/bell traffic\` shows progress.`);
         }
         if (url.pathname === '/admin/orders-check') {
           // Read-only: lists Shopify's recent orders and what the bell did with each (?hours=48).
@@ -193,6 +189,7 @@ const worker = {
       await processPending(env); // every minute: ring the bell for held orders
       await runSlashQueue(env, runAdminAs(env, ctx)).catch((e) => console.error('slash queue failed', e.message));
       await runChatQueue(env, runAdminAs(env, ctx)).catch((e) => console.error('chat queue failed', e.message));
+      await runTrafficBackfill(env).catch((e) => console.error('traffic backfill failed', e.message));
       if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
         if (hasShopifyCreds(env)) await catchUpMissedOrders(env, 2).catch((e) => console.error('Catch-up failed:', e.message));
         const now = new Date(event.scheduledTime);

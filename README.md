@@ -168,7 +168,7 @@ All are `POST` with header `x-admin-key: <ADMIN_KEY>`, or run them from Slack wi
 | `/admin/test` | Posts a `[TEST]` order (not counted) |
 | `/admin/refresh` | Rebuilds the canvas |
 | `/admin/shopify-check` | Checks the Shopify token and runs the journey lookup on the last 5 orders |
-| `/admin/traffic-sync?days=60` | Loads Shopify sessions per day and visit source into `site_traffic` (also runs daily at 6am for the last 3 days, and before each digest) |
+| `/admin/traffic-sync?days=60` | Starts a background load of Shopify sessions per day and visit source into `site_traffic`, about 5 days a minute (the last 3 days also refresh daily at 6am, and before each digest) |
 | `/admin/traffic-check` | Shows the Shopify app's scopes and runs a few ShopifyQL sessions/funnel queries (needs `read_reports`) |
 | `/admin/orders-check?hours=48` | Lists Shopify's recent orders with their `source_name` and whether each was rung, held, skipped or missed |
 | `/admin/recheck?days=60` | Re-checks orders against Shopify's journey; run until "All done" |

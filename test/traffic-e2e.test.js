@@ -106,3 +106,24 @@ test('traffic backfill: Shopify rate limits are retried, and a stopped backfill 
   assert.deepEqual(again, { days: 3, rows: 3, skipped: 3 }, 'the second run fetches only the missing days');
   assert.equal(w.db.raw.prepare('SELECT COUNT(DISTINCT date) AS n FROM site_traffic').get().n, 6);
 });
+
+test('trafficsync starts a background backfill that the per-minute cron works through a few days at a time', { skip }, async () => {
+  const w = await createWorld();
+  trafficWorld(w, { last: [], prior: [] });
+  const base = w.shopifyql;
+  let limited = 0;
+  w.shopifyql = (q) => (limited-- > 0 ? { errors: [{ message: 'Rate limited. Please retry later.' }] } : base(q));
+  const reply = await w.admin('/admin/traffic-sync?days=12');
+  assert.match(reply, /Started loading 12 days/);
+  assert.equal(w.shopifyqlSeen.length, 0, 'nothing fetched by the command itself');
+  await w.tick();
+  assert.equal(w.shopifyqlSeen.length, 5);
+  assert.match(await w.admin('/admin/traffic-check'), /Backfill running: 5 of 12 days loaded/);
+  limited = 4; // the next minute is rate-limited throughout: nothing lost, retried later
+  await w.tick();
+  assert.match(await w.admin('/admin/traffic-check'), /Backfill running: 5 of 12 days loaded .*Last attempt: Rate limited/);
+  await w.tick();
+  await w.tick();
+  assert.match(await w.admin('/admin/traffic-check'), /Last backfill \(\S+ to \S+\) finished/);
+  assert.equal(w.db.raw.prepare('SELECT COUNT(DISTINCT date) AS n FROM site_traffic').get().n, 12, 'days with no visits still count as loaded');
+});
