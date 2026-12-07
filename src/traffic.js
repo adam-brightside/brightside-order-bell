@@ -79,14 +79,53 @@ export const storeDay = (env, daysBack = 0) => new Intl.DateTimeFormat('en-CA', 
 const int = (x) => Math.round(Number(x) || 0);
 const str = (x) => (x == null ? '' : String(x));
 
-// Replaces site_traffic for each day from start to end (inclusive). Returns { days, rows } or { error }.
-export async function syncTraffic(env, start, end) {
+// Shopify rate-limits analytics queries, so days are fetched one at a time with a pause between them, and a
+// rate-limited day is retried after a longer wait. Tests shorten these.
+export const timing = { pauseMs: 1500, retryMs: [10000, 30000, 60000], budgetMs: 12 * 60000 };
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+const isRateLimit = (e) => /rate.?limit|throttl|\b429\b/i.test(e.message);
+
+async function fetchDay(env, d) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return (await shopifyql(env, dayQuery(d))).rows;
+    } catch (e) {
+      if (!isRateLimit(e) || attempt >= timing.retryMs.length) throw e;
+      await sleep(timing.retryMs[attempt]);
+    }
+  }
+}
+
+// Replaces site_traffic for each day from start to end (inclusive). With skipStored, days already saved
+// (other than the last 3, which Shopify may still be filling in) are left alone, so a backfill that stopped
+// part-way picks up where it left off. Returns { days, rows, skipped, error?, stoppedAt? }: days saved
+// before an error are kept.
+export async function syncTraffic(env, start, end, { skipStored = false } = {}) {
   if (!YMD.test(start) || !YMD.test(end) || start > end) return { error: 'bad date range' };
   await env.DB.prepare(TRAFFIC_SCHEMA).run();
+  const stored = new Set();
+  if (skipStored) {
+    const recent = storeDay(env, 3);
+    const { results } = await env.DB.prepare('SELECT DISTINCT date FROM site_traffic WHERE date BETWEEN ? AND ? AND date < ?').bind(start, end, recent).all();
+    results.forEach((r) => stored.add(r.date));
+  }
+  const began = Date.now();
   let days = 0;
   let saved = 0;
-  for (let d = start; d <= end && days < 120; d = nextDay(d), days++) {
-    const { rows } = await shopifyql(env, dayQuery(d));
+  let skipped = 0;
+  let first = true;
+  for (let d = start, n = 0; d <= end && n < 120; d = nextDay(d), n++) {
+    if (stored.has(d)) { skipped++; continue; }
+    if (Date.now() - began > timing.budgetMs) return { days, rows: saved, skipped, stoppedAt: d, error: 'ran out of time' };
+    if (!first) await sleep(timing.pauseMs);
+    first = false;
+    let rows;
+    try {
+      rows = await fetchDay(env, d);
+    } catch (e) {
+      if (!days) throw e;
+      return { days, rows: saved, skipped, stoppedAt: d, error: e.message };
+    }
     const merged = new Map(); // the same key can come back twice when only letter case differs
     for (const r of rows) {
       const k = [str(r.referrer_source) || 'unknown', str(r.utm_source).toLowerCase(), str(r.utm_medium).toLowerCase(), str(r.utm_campaign)];
@@ -106,8 +145,9 @@ export async function syncTraffic(env, start, end) {
     }
     await env.DB.batch(stmts);
     saved += merged.size;
+    days++;
   }
-  return { days, rows: saved };
+  return { days, rows: saved, skipped };
 }
 
 // The label a visit source is reported under: its UTM source / medium when tagged, else Shopify's referrer group.

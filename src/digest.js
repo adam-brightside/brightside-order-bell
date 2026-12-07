@@ -84,12 +84,14 @@ export async function computeDigest(env, now = new Date()) {
   const sync = await syncMetaSpend(env, weeks.prior.start, weeks.last.end).catch((e) => ({ error: e.message }));
   if (sync.error) notes.push(`Meta spend could not be refreshed (${sync.error}); Meta figures may be incomplete.`);
   // Shopify's site sessions for both weeks (skipped quietly when the app can't read reports yet).
-  const trafficSync = await syncTraffic(env, weeks.prior.start, weeks.last.end).catch((e) => ({ error: e.message }));
-  const traffic = trafficSync.error && !/read_reports|access denied/i.test(trafficSync.error) ? { error: trafficSync.error } : {
+  const trafficSync = await syncTraffic(env, weeks.prior.start, weeks.last.end, { skipStored: true }).catch((e) => ({ error: e.message }));
+  const traffic = {
     last: await trafficWeek(env, weeks.last).catch(() => null),
     prior: await trafficWeek(env, weeks.prior).catch(() => null),
   };
-  if (traffic.error) notes.push(`Shopify site traffic could not be refreshed (${traffic.error}).`);
+  if (trafficSync.error && !/read_reports|access denied/i.test(trafficSync.error)) {
+    notes.push(`Shopify site traffic could not be fully refreshed (${trafficSync.error})${traffic.last ? '; visit figures may be incomplete' : ''}.`);
+  }
   const money_ = (cents) => money(cents, env.CURRENCY || 'USD');
   const [spendLast, spendPrior, email, emailOrders, site, insights, buyers, metaAds] = await Promise.all([
     spendWeek(env, weeks.last),

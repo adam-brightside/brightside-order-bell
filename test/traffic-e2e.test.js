@@ -50,8 +50,8 @@ test('traffic sync: one ShopifyQL query per day, rows replaced, letter-case dupl
   const w = await createWorld();
   trafficWorld(w, { last: [row('social', 'facebook', 'paid', 'bfcm', 50, 5, 3, 1), row('social', 'Facebook', 'Paid', 'bfcm', 10, 1, 1, 1), row('direct', null, null, null, 40, 4, 2, 2)], prior: [] });
   const { syncTraffic } = await import('../src/traffic.js');
-  assert.deepEqual(await syncTraffic(w.env, '2026-11-23', '2026-11-24'), { days: 2, rows: 4 });
-  assert.deepEqual(await syncTraffic(w.env, '2026-11-23', '2026-11-23'), { days: 1, rows: 2 }, 're-sync replaces the day');
+  assert.deepEqual(await syncTraffic(w.env, '2026-11-23', '2026-11-24'), { days: 2, rows: 4, skipped: 0 });
+  assert.deepEqual(await syncTraffic(w.env, '2026-11-23', '2026-11-23'), { days: 1, rows: 2, skipped: 0 }, 're-sync replaces the day');
   assert.match(w.shopifyqlSeen[0], /FROM sessions SHOW sessions, sessions_with_cart_additions, sessions_that_reached_checkout, sessions_that_completed_checkout GROUP BY referrer_source, utm_source, utm_medium, utm_campaign SINCE 2026-11-23 UNTIL 2026-11-23/);
   const rows = w.db.raw.prepare("SELECT * FROM site_traffic WHERE date = '2026-11-23' ORDER BY sessions DESC").all();
   assert.deepEqual(rows.map((r) => [r.referrer_source, r.utm_source, r.utm_medium, r.utm_campaign, r.sessions, r.completed_sessions]),
@@ -86,4 +86,23 @@ test('digest without read_reports: no traffic section and no error note', { skip
   await sendWeeklyDigest(w.env, new Date('2026-11-30T13:00:00Z'));
   const text = JSON.stringify(w.slackPosts.at(-1));
   assert.doesNotMatch(text, /Site visits|site traffic could not/);
+});
+
+test('traffic backfill: Shopify rate limits are retried, and a stopped backfill resumes where it left off', { skip }, async () => {
+  const w = await createWorld();
+  trafficWorld(w, { last: [row('direct', null, null, null, 40, 4, 2, 2)], prior: [row('direct', null, null, null, 30, 3, 1, 1)] });
+  const ok = w.shopifyql;
+  let calls = 0;
+  w.shopifyql = (q) => {
+    calls++;
+    if (calls === 2) return { errors: [{ message: 'Rate limited. Please retry later.' }] }; // retried, then fine
+    if (calls >= 5 && calls <= 8) return { errors: [{ message: 'Rate limited. Please retry later.' }] }; // gives up on day 4
+    return ok(q);
+  };
+  const { syncTraffic } = await import('../src/traffic.js');
+  const r = await syncTraffic(w.env, '2026-11-20', '2026-11-25', { skipStored: true });
+  assert.deepEqual(r, { days: 3, rows: 3, skipped: 0, stoppedAt: '2026-11-23', error: 'Rate limited. Please retry later.' });
+  const again = await syncTraffic(w.env, '2026-11-20', '2026-11-25', { skipStored: true });
+  assert.deepEqual(again, { days: 3, rows: 3, skipped: 3 }, 'the second run fetches only the missing days');
+  assert.equal(w.db.raw.prepare('SELECT COUNT(DISTINCT date) AS n FROM site_traffic').get().n, 6);
 });

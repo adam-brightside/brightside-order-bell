@@ -2,6 +2,10 @@
 // for D1) and fake Shopify, Slack and Google Sheets endpoints. Needs Node 22.5+ (node:sqlite).
 import { readFileSync } from 'node:fs';
 import crypto from 'node:crypto';
+import { timing as trafficTiming } from '../../src/traffic.js';
+
+// No real waiting between Shopify report queries in tests
+Object.assign(trafficTiming, { pauseMs: 0, retryMs: [0, 0, 0] });
 
 let DatabaseSync = null;
 try {
