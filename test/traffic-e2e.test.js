@@ -31,3 +31,59 @@ test('traffic check: scopes granted, GraphQL errors shown plainly', { skip }, as
   assert.match(text, /read_reports: yes {2}· {2}read_customers: yes/);
   assert.match(text, /funnel: FAILED — Field 'shopifyqlQuery' doesn't exist/);
 });
+
+// Fake ShopifyQL sessions by source for one day: last week's days get `last`, the week before's get `prior`.
+function trafficWorld(w, { last, prior }) {
+  w.shopifyScope = 'read_orders,read_reports,read_customers';
+  w.shopifyqlSeen = [];
+  w.shopifyql = (q) => {
+    w.shopifyqlSeen.push(q);
+    const day = /SINCE (\d{4}-\d{2}-\d{2}) UNTIL (\d{4}-\d{2}-\d{2})/.exec(q);
+    const rows = !day ? [] : day[1] >= '2026-11-23' ? last : day[1] >= '2026-11-16' ? prior : [];
+    return { tableData: { columns: [], rows }, parseErrors: [] };
+  };
+}
+const row = (ref, src, med, camp, s, c, ch, done) => ({ referrer_source: ref, utm_source: src, utm_medium: med, utm_campaign: camp,
+  sessions: String(s), sessions_with_cart_additions: String(c), sessions_that_reached_checkout: String(ch), sessions_that_completed_checkout: String(done) });
+
+test('traffic sync: one ShopifyQL query per day, rows replaced, letter-case duplicates merged', { skip }, async () => {
+  const w = await createWorld();
+  trafficWorld(w, { last: [row('social', 'facebook', 'paid', 'bfcm', 50, 5, 3, 1), row('social', 'Facebook', 'Paid', 'bfcm', 10, 1, 1, 1), row('direct', null, null, null, 40, 4, 2, 2)], prior: [] });
+  const { syncTraffic } = await import('../src/traffic.js');
+  assert.deepEqual(await syncTraffic(w.env, '2026-11-23', '2026-11-24'), { days: 2, rows: 4 });
+  assert.deepEqual(await syncTraffic(w.env, '2026-11-23', '2026-11-23'), { days: 1, rows: 2 }, 're-sync replaces the day');
+  assert.match(w.shopifyqlSeen[0], /FROM sessions SHOW sessions, sessions_with_cart_additions, sessions_that_reached_checkout, sessions_that_completed_checkout GROUP BY referrer_source, utm_source, utm_medium, utm_campaign SINCE 2026-11-23 UNTIL 2026-11-23/);
+  const rows = w.db.raw.prepare("SELECT * FROM site_traffic WHERE date = '2026-11-23' ORDER BY sessions DESC").all();
+  assert.deepEqual(rows.map((r) => [r.referrer_source, r.utm_source, r.utm_medium, r.utm_campaign, r.sessions, r.completed_sessions]),
+    [['social', 'facebook', 'paid', 'bfcm', 60, 2], ['direct', '', '', '', 40, 2]]);
+});
+
+test('digest: site visits, the whole funnel, and visits by source with conversion', { skip }, async () => {
+  const w = await createWorld();
+  Object.assign(w.env, { DIGEST_CHANNEL_ID: 'CDIGEST', ANTHROPIC_API_KEY: 'sk-test' });
+  // 7 days each: last week 100 + 50 visits/day, week before 80/day
+  trafficWorld(w, {
+    last: [row('social', 'facebook', 'paid', 'bfcm', 100, 6, 4, 1), row('direct', null, null, null, 50, 4, 3, 2)],
+    prior: [row('social', 'facebook', 'paid', 'bfcm', 80, 4, 2, 1)],
+  });
+  const { sendWeeklyDigest } = await import('../src/digest.js');
+  await sendWeeklyDigest(w.env, new Date('2026-11-30T13:00:00Z'));
+  const text = w.slackPosts.at(-1).blocks.map((b) => b.text?.text || '').join('\n');
+  assert.match(text, /\*Site visits\* \(Shopify sessions\): 1050 \(\+88% vs 560\)/);
+  assert.match(text, /• Visits 1050 → added to cart 70 \(6\.7%\) → checkout 49 \(70\.0%\) → bought 21 \(42\.9%\) · overall 2\.0%/);
+  assert.match(text, /• facebook \/ paid: 700 visits \(\+25%\) · 7 bought \(1\.0%\)/);
+  assert.match(text, /• direct \(untagged\): 350 visits \(new\) · 14 bought \(4\.0%\)/);
+  const facts = JSON.parse(w.anthropic.requests.at(-1).body.messages[0].content);
+  assert.equal(facts.site_traffic.top_campaigns_by_visits[0].campaign, 'bfcm');
+  assert.equal(facts.site_traffic.prior_week.sessions, 560);
+});
+
+test('digest without read_reports: no traffic section and no error note', { skip }, async () => {
+  const w = await createWorld();
+  Object.assign(w.env, { DIGEST_CHANNEL_ID: 'CDIGEST' });
+  w.shopifyql = () => ({ errors: [{ message: 'Access denied for shopifyqlQuery field. Required access: `read_reports` access scope.' }] });
+  const { sendWeeklyDigest } = await import('../src/digest.js');
+  await sendWeeklyDigest(w.env, new Date('2026-11-30T13:00:00Z'));
+  const text = JSON.stringify(w.slackPosts.at(-1));
+  assert.doesNotMatch(text, /Site visits|site traffic could not/);
+});

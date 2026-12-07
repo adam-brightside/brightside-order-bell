@@ -6,6 +6,7 @@ import { slackApi, esc, money } from './slack.js';
 import { periodStarts, localParts, zonedTime } from './dashboard.js';
 import { syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek, siteWeeks } from './klaviyo.js';
+import { syncTraffic, trafficWeek } from './traffic.js';
 import { orderInsights } from './insights.js';
 import { buyerFacts } from './outersignal.js';
 import { getBrief } from './brief.js';
@@ -82,6 +83,13 @@ export async function computeDigest(env, now = new Date()) {
   // Refresh Meta spend first so this week's numbers are complete; Google and others push theirs.
   const sync = await syncMetaSpend(env, weeks.prior.start, weeks.last.end).catch((e) => ({ error: e.message }));
   if (sync.error) notes.push(`Meta spend could not be refreshed (${sync.error}); Meta figures may be incomplete.`);
+  // Shopify's site sessions for both weeks (skipped quietly when the app can't read reports yet).
+  const trafficSync = await syncTraffic(env, weeks.prior.start, weeks.last.end).catch((e) => ({ error: e.message }));
+  const traffic = trafficSync.error && !/read_reports|access denied/i.test(trafficSync.error) ? { error: trafficSync.error } : {
+    last: await trafficWeek(env, weeks.last).catch(() => null),
+    prior: await trafficWeek(env, weeks.prior).catch(() => null),
+  };
+  if (traffic.error) notes.push(`Shopify site traffic could not be refreshed (${traffic.error}).`);
   const money_ = (cents) => money(cents, env.CURRENCY || 'USD');
   const [spendLast, spendPrior, email, emailOrders, site, insights, buyers, metaAds] = await Promise.all([
     spendWeek(env, weeks.last),
@@ -101,7 +109,7 @@ export async function computeDigest(env, now = new Date()) {
   if (site.error) notes.push(`Klaviyo site and list stats could not be loaded (${site.error}).`);
   const trend = await weeklyTrend(env, weeks);
   return { weeks, last, prior, channels, campaigns, ads, spend: { last: spendLast, prior: spendPrior }, email, emailOrders,
-    site, insights, buyers, metaAds: metaAds.error ? {} : metaAds, trend, notes, currency: env.CURRENCY || 'USD' };
+    site, traffic, insights, buyers, metaAds: metaAds.error ? {} : metaAds, trend, notes, currency: env.CURRENCY || 'USD' };
 }
 
 const TREND_WEEKS = 6;
@@ -124,6 +132,35 @@ const pct = (x) => `${(Math.round(x * 1000) / 10).toFixed(1)}%`;
 const roasOf = (revenueCents, spendCents) => (spendCents ? `${(revenueCents / spendCents).toFixed(2)}x` : 'n/a');
 
 const withoutNotes = ({ insight_notes, ...rest }) => rest; // insight notes are merged into data_notes
+
+// Shopify's own sessions: the whole visitor funnel, and visits and conversion by source.
+function trafficFacts(t) {
+  const l = t?.last;
+  if (!l) return {};
+  const p = t.prior || { sessions: 0, cart: 0, checkout: 0, completed: 0, channels: [] };
+  const rate = (a, b) => (b ? pct(a / b) : 'n/a');
+  const before = new Map(p.channels.map((c) => [c.channel, c]));
+  const funnel = (w) => ({
+    sessions: w.sessions, added_to_cart: w.cart, reached_checkout: w.checkout, completed_checkout: w.completed,
+    visit_to_cart_rate: rate(w.cart, w.sessions), cart_to_checkout_rate: rate(w.checkout, w.cart),
+    checkout_completion_rate: rate(w.completed, w.checkout), conversion_rate: rate(w.completed, w.sessions),
+  });
+  return {
+    site_traffic: {
+      days_covered: l.days,
+      ...funnel(l),
+      sessions_change: change(l.sessions, p.sessions),
+      prior_week: funnel(p),
+      by_source: l.channels.slice(0, 10).map((c) => {
+        const b = before.get(c.channel) || { sessions: 0 };
+        return { source: c.channel, sessions: c.sessions, prior_week_sessions: b.sessions, sessions_change: change(c.sessions, b.sessions),
+          added_to_cart: c.cart, completed_checkout: c.completed, conversion_rate: rate(c.completed, c.sessions) };
+      }),
+      top_campaigns_by_visits: l.campaigns.map((c) => ({ campaign: c.campaign, source: c.channel, sessions: c.sessions,
+        completed_checkout: c.completed, conversion_rate: rate(c.completed, c.sessions) })),
+    },
+  };
+}
 
 // Site funnel (product views -> cart -> checkout -> order) and list growth from Klaviyo's event counts.
 function siteFacts(site) {
@@ -287,6 +324,7 @@ export function digestFacts(d) {
     top_campaigns: d.campaigns.map(group),
     top_ads: d.ads.map(group),
     ...marketingFacts(d, m),
+    ...trafficFacts(d.traffic),
     ...siteFacts(d.site),
     ...withoutNotes(d.insights),
     ...d.buyers,
@@ -345,6 +383,16 @@ export function renderMarketing(f) {
       ...(f.email.top_flows.length ? ['*Top flows*', ...f.email.top_flows.map((x) => `• ${esc(x.name)}: ${x.recipients} sent · ${x.click_rate} clicked · Klaviyo credits ${x.klaviyo_orders} (${x.klaviyo_revenue})`)] : []),
     ].join('\n'));
   }
+  if (f.site_traffic) {
+    const t = f.site_traffic;
+    blocks.push([
+      `*Site visits* (Shopify sessions): ${t.sessions} (${t.sessions_change} vs ${t.prior_week.sessions})`,
+      `• Visits ${t.sessions} → added to cart ${t.added_to_cart} (${t.visit_to_cart_rate}) → checkout ${t.reached_checkout} (${t.cart_to_checkout_rate}) → bought ${t.completed_checkout} (${t.checkout_completion_rate}) · overall ${t.conversion_rate}`,
+      `• Week before: ${t.prior_week.sessions} → ${t.prior_week.added_to_cart} (${t.prior_week.visit_to_cart_rate}) → ${t.prior_week.reached_checkout} (${t.prior_week.cart_to_checkout_rate}) → ${t.prior_week.completed_checkout} (${t.prior_week.checkout_completion_rate}) · overall ${t.prior_week.conversion_rate}`,
+      '*Visits by source*',
+      ...t.by_source.slice(0, 6).map((c) => `• ${esc(c.source)}: ${c.sessions} visits (${c.sessions_change}) · ${c.completed_checkout} bought (${c.conversion_rate})`),
+    ].join('\n'));
+  }
   if (f.site_funnel || f.list_growth || f.subscriptions_skio) {
     const s = f.site_funnel;
     const g = f.list_growth;
@@ -393,7 +441,8 @@ What the JSON can hold (a section is missing when its source isn't connected):
 - totals, top source/medium, campaigns and ads (Term), each with week-over-week change
 - weekly_trend: the last weeks, oldest first. Use it to tell a real shift from normal week-to-week noise.
 - paid_media: spend per platform and campaign. ROAS = revenue the store tracked from that platform's tagged visits ÷ its spend. MER = all online revenue ÷ all ad spend. "platform_reported_*" figures are the platform's own claims, overlap with other channels, and must never be added to store revenue.
-- email (Klaviyo campaigns and flows), site_funnel, list_growth
+- site_traffic: Shopify's own count of every site visit (session), the full funnel (visits → added to cart → reached checkout → completed checkout) for the week and the week before, visits and conversion rate by source (UTM source / medium, or Shopify's referrer group for untagged visits), and the campaigns that brought the most visits. This is the top of the funnel: use it to say whether a channel's problem is too few visits or visits that don't buy, and where in the funnel people drop off. Paid cost per visit = that platform's spend ÷ its visits.
+- email (Klaviyo campaigns and flows), site_funnel (Klaviyo's events; only covers visitors Klaviyo can identify, so prefer site_traffic for visit counts), list_growth
 - subscriptions_skio: Skio subscription events (new, cancelled, renewals, failed payments, pauses, skips, reactivations) for the week, the week before and the last 4 weeks. Renewal orders also show up among the week's orders, usually with no visit data; weekly counts are small, so lean on the 4-week figures.
 - buyers (OuterSignal): new vs returning customers overall and by channel, and the buyer mix. It covers only profiled orders.
 - product_mix, discounts, subscriptions, top_landing_pages, orders_by_weekday, orders_by_time_of_day

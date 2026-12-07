@@ -1,7 +1,7 @@
 // Brightside Order Bell — Cloudflare Worker
 // Shopify orders/create webhook → Slack bell message + running tally tab
 
-import { trafficCheck } from './traffic.js';
+import { trafficCheck, syncTraffic } from './traffic.js';
 import { resolveAttribution } from './utm.js';
 import { postOrderMessage, updateOrderMessage, slackApi, prettyDate } from './slack.js';
 import { parseLandingUrl, normalizeChannel } from './utm.js';
@@ -125,6 +125,12 @@ const worker = {
           // Read-only: Shopify scopes and a few ShopifyQL traffic queries, to confirm what the store returns.
           return new Response(await trafficCheck(env));
         }
+        if (url.pathname === '/admin/traffic-sync') {
+          // Backfills Shopify sessions per day and source (?days=60, at most 120). Read-only in Shopify.
+          const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 30, 1), 120);
+          const r = await syncTraffic(env, daysAgo(env, days), daysAgo(env, 1)).catch((e) => ({ error: e.message }));
+          return new Response(r.error ? `Traffic sync FAILED: ${r.error}` : `Traffic sync done: ${r.days} days, ${r.rows} source rows saved.`);
+        }
         if (url.pathname === '/admin/orders-check') {
           // Read-only: lists Shopify's recent orders and what the bell did with each (?hours=48).
           const hours = Number(url.searchParams.get('hours')) || 48;
@@ -209,6 +215,8 @@ const worker = {
     jobs.push(maybeSendWeeklyDigest(env, new Date(event.scheduledTime))); // Mondays 8am store time
     if (localParts(new Date(event.scheduledTime), env.STORE_TIMEZONE || 'America/New_York').hour === 6) {
       jobs.push(syncMetaSpend(env, daysAgo(env, 7), daysAgo(env, 0))); // daily refresh: Meta revises recent days
+      jobs.push(syncTraffic(env, daysAgo(env, 3), daysAgo(env, 1)).then((r) => r.error && console.warn(`Traffic sync: ${r.error}`))
+        .catch((e) => console.warn(`Traffic sync failed: ${e.message}`))); // Shopify sessions for the last few days
       if (vibeConnected(env)) jobs.push(syncVibeSpend(env, daysAgo(env, 14), daysAgo(env, 1))); // Vibe reports take minutes
     }
     const results = await Promise.allSettled(jobs);

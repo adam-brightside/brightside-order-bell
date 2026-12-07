@@ -29,6 +29,20 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT
 );
 
+-- Shopify site sessions per day and visit source (created automatically; see src/traffic.js)
+CREATE TABLE IF NOT EXISTS site_traffic (
+  date            TEXT NOT NULL,   -- YYYY-MM-DD, store time
+  referrer_source TEXT NOT NULL,   -- Shopify's referrer group: direct, social, search, email, unknown, ...
+  utm_source      TEXT NOT NULL,   -- '' when the visit had no UTM tags
+  utm_medium      TEXT NOT NULL,
+  utm_campaign    TEXT NOT NULL,
+  sessions            INTEGER NOT NULL,
+  cart_sessions       INTEGER NOT NULL,  -- sessions that added to cart
+  checkout_sessions   INTEGER NOT NULL,  -- sessions that reached checkout
+  completed_sessions  INTEGER NOT NULL,  -- sessions that completed checkout
+  PRIMARY KEY (date, referrer_source, utm_source, utm_medium, utm_campaign)
+);
+
 -- Ad spend per platform, campaign and day (created automatically on first use; see src/spend.js)
 CREATE TABLE IF NOT EXISTS ad_spend (
   platform      TEXT NOT NULL,
