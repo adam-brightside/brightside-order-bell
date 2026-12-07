@@ -7,6 +7,7 @@ import { periodStarts, localParts, zonedTime } from './dashboard.js';
 import { syncMetaSpend, spendWeek } from './spend.js';
 import { emailWeek, siteWeeks } from './klaviyo.js';
 import { syncTraffic, trafficWeek } from './traffic.js';
+import { relabelCantripEmail } from './cantrip.js';
 import { orderInsights } from './insights.js';
 import { buyerFacts } from './outersignal.js';
 import { getBrief } from './brief.js';
@@ -85,6 +86,7 @@ export async function computeDigest(env, now = new Date()) {
   if (sync.error) notes.push(`Meta spend could not be refreshed (${sync.error}); Meta figures may be incomplete.`);
   // Shopify's site sessions for both weeks (skipped quietly when the app can't read reports yet).
   const trafficSync = await syncTraffic(env, weeks.prior.start, weeks.last.end, { skipStored: true }).catch((e) => ({ error: e.message }));
+  await relabelCantripEmail(env).catch((e) => console.warn(`Cantrip relabel: ${e.message}`));
   const traffic = {
     last: await trafficWeek(env, weeks.last).catch(() => null),
     prior: await trafficWeek(env, weeks.prior).catch(() => null),
@@ -441,6 +443,7 @@ const SYSTEM_PROMPT = `You are the growth analyst for On the Brightside, a small
 
 What the JSON can hold (a section is missing when its source isn't connected):
 - totals, top source/medium, campaigns and ads (Term), each with week-over-week change
+- Source "cantrip" is our sister brand Cantrip: cantrip / referral is visits from its website, cantrip / email is emails Cantrip sent that linked to us. Neither is our own marketing spend or our own email list.
 - weekly_trend: the last weeks, oldest first. Use it to tell a real shift from normal week-to-week noise.
 - paid_media: spend per platform and campaign. ROAS = revenue the store tracked from that platform's tagged visits ÷ its spend. MER = all online revenue ÷ all ad spend. "platform_reported_*" figures are the platform's own claims, overlap with other channels, and must never be added to store revenue.
 - site_traffic: Shopify's own count of every site visit (session), the full funnel (visits → added to cart → reached checkout → completed checkout) for the week and the week before, visits and conversion rate by source (UTM source / medium, or Shopify's referrer group for untagged visits), and the campaigns that brought the most visits. This is the top of the funnel: use it to say whether a channel's problem is too few visits or visits that don't buy, and where in the funnel people drop off. Paid cost per visit = that platform's spend ÷ its visits.

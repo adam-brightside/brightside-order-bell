@@ -2,6 +2,7 @@
 // trafficCheck is a read-only probe: it shows which scopes the app has and what Shopify returns for a few
 // queries, so the queries the digest will use can be confirmed against the live store before relying on them.
 import { getShopifyToken, shopifyGraphql } from './shopify.js';
+import { cantripCampaigns } from './cantrip.js';
 
 const QUERY = `query ($q: String!) { shopifyqlQuery(query: $q) { tableData { columns { name dataType displayName } rows } parseErrors } }`;
 
@@ -46,6 +47,8 @@ export async function trafficCheck(env) {
     .catch(() => null);
   lines.push('', synced?.days ? `Stored traffic: ${synced.days} days (${synced.first} to ${synced.last}).` : 'Stored traffic: none yet (it syncs daily at 6am; /bell trafficsync 90 loads history).');
   const status = await backfillStatus(env).catch(() => null);
+  const cantrip = await cantripCampaigns(env).catch(() => []);
+  if (cantrip.length) lines.push(`Counted as Cantrip email (not in our Klaviyo): ${cantrip.join(', ')}`);
   if (status) lines.push(status);
   return lines.join('\n');
 }

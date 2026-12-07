@@ -2,6 +2,7 @@
 // Shopify orders/create webhook → Slack bell message + running tally tab
 
 import { trafficCheck, syncTraffic, startTrafficBackfill, runTrafficBackfill } from './traffic.js';
+import { relabelCantripEmail } from './cantrip.js';
 import { resolveAttribution } from './utm.js';
 import { postOrderMessage, updateOrderMessage, slackApi, prettyDate } from './slack.js';
 import { parseLandingUrl, normalizeChannel } from './utm.js';
@@ -137,6 +138,16 @@ const worker = {
           const hours = Number(url.searchParams.get('hours')) || 48;
           return new Response(await ordersCheck(env, hours));
         }
+        if (url.pathname === '/admin/cantrip-email') {
+          // Re-reads our Klaviyo campaign list and files Klaviyo-tagged orders and visits whose campaign isn't ours
+          // as cantrip / email. Safe to re-run.
+          const r = await applyCantripRelabel(env, { refresh: true });
+          return new Response(r.skipped ? `Skipped: ${r.skipped}.` : [
+            `Moved to cantrip / email: ${r.orders} orders and ${r.traffic} campaigns' site visits.`,
+            r.campaigns.length ? `Campaigns that aren't in our Klaviyo: ${r.campaigns.join(', ')}` : 'No Klaviyo-tagged campaigns outside our account found.',
+            `Google Sheet: ${r.sheet}`,
+          ].join('\n'));
+        }
         if (url.pathname === '/admin/normalize') {
           // One-time: applies the source/medium grouping to orders stored before it existed. Safe to re-run.
           const r = await normalizeStoredOrders(env);
@@ -214,6 +225,7 @@ const worker = {
       syncSheet(env, 35),
     ];
     if (hasShopifyCreds(env)) jobs.push(catchUpMissedOrders(env, 48)); // a longer look back once an hour
+    jobs.push(applyCantripRelabel(env)); // Cantrip's emails to our store: cantrip / email, not our email
     jobs.push(maybeSendWeeklyDigest(env, new Date(event.scheduledTime))); // Mondays 8am store time
     if (localParts(new Date(event.scheduledTime), env.STORE_TIMEZONE || 'America/New_York').hour === 6) {
       jobs.push(syncMetaSpend(env, daysAgo(env, 7), daysAgo(env, 0))); // daily refresh: Meta revises recent days
@@ -413,6 +425,22 @@ async function ordersCheck(env, hours) {
 
 // Rewrites stored source/medium to the normalizeChannel grouping, one UPDATE per distinct pair
 // (a handful of queries however many orders), then re-sends the changed rows to the sheet.
+// Runs relabelCantripEmail and updates the sheet and canvas for any orders it moved.
+async function applyCantripRelabel(env, opts) {
+  const r = await relabelCantripEmail(env, opts);
+  let sheet = 'nothing to update';
+  if (r.orders.length) {
+    try {
+      const s = await sendToSheet(r.orders, env, { update: true });
+      sheet = s.skipped || `updated ${s.updated ?? 0} rows`;
+    } catch (e) {
+      sheet = `FAILED: ${e.message}`;
+    }
+    await refreshDashboard(env);
+  }
+  return { ...r, orders: r.orders.length, sheet };
+}
+
 async function normalizeStoredOrders(env) {
   const { results: pairs } = await env.DB.prepare('SELECT source, medium, COUNT(*) AS n FROM orders GROUP BY source, medium').all();
   const changes = [];

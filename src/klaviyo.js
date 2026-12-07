@@ -4,7 +4,7 @@
 const REVISION = '2025-07-15';
 const STATS = ['recipients', 'opens_unique', 'clicks_unique', 'open_rate', 'click_rate', 'conversions', 'conversion_value'];
 
-async function klaviyo(env, path, body) {
+export async function klaviyo(env, path, body) {
   for (let attempt = 0; ; attempt++) {
     const r = await fetch(`https://a.klaviyo.com/api/${path}`, {
       method: body ? 'POST' : 'GET',

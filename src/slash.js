@@ -13,6 +13,7 @@ const COMMANDS = {
   orders: { path: '/admin/orders-check', arg: 'hours', about: "Shopify's recent orders and what the bell did with each — `/bell orders 72`" },
   shopify: { path: '/admin/shopify-check', about: 'check the Shopify connection and visit-data lookups' },
   traffic: { path: '/admin/traffic-check', about: "check Shopify's site-traffic data (sessions, funnel, referrers)" },
+  cantrip: { path: '/admin/cantrip-email', about: "file emails from Cantrip's Klaviyo that link here as cantrip / email (runs hourly by itself)" },
   trafficsync: { path: '/admin/traffic-sync', arg: 'days', about: 'load Shopify site traffic for past days in the background — `/bell trafficsync 90`' },
   recheck: { path: '/admin/recheck', arg: 'days', slow: true, about: "re-check orders against Shopify's visit data — `/bell recheck 21`" },
   fixslack: { path: '/admin/fix-slack', arg: 'days', slow: true, about: 'edit old order posts to match corrected data — `/bell fixslack 21`' },

@@ -57,7 +57,7 @@ export async function createWorld() {
     // Fake Meta Marketing API insights rows ({ date_start, campaign_id, campaign_name, spend, ... }), or error
     meta: { rows: [], adRows: [], error: null, requests: [] }, // adRows: what level=ad insights return
     // Fake Klaviyo reporting: values-report results per kind, and names by ID
-    klaviyo: { campaign: [], flow: [], names: {}, requests: [], error: null,
+    klaviyo: { campaign: [], flow: [], names: {}, requests: [], error: null, ownCampaigns: [], ownFlows: [],
       metrics: [], // [{ id, name, integration }] for the metrics list
       counts: {}, // metric id -> daily counts returned by metric-aggregates (the same every week)
     },
@@ -148,6 +148,11 @@ export async function createWorld() {
       if (w.klaviyo.error) return json({ errors: [{ detail: w.klaviyo.error }] }, 403);
       if (path.startsWith('metrics/')) {
         return json({ data: w.klaviyo.metrics.map((m) => ({ type: 'metric', id: m.id, attributes: { name: m.name, integration: { name: m.integration } } })), links: { next: null } });
+      }
+      // Lists of our own campaigns and flows (names only)
+      if (path.startsWith('campaigns/?') || path.startsWith('flows/?')) {
+        const list = path.startsWith('campaigns') ? w.klaviyo.ownCampaigns : w.klaviyo.ownFlows;
+        return json({ data: list.map((name, i) => ({ id: `x${i}`, attributes: { name } })), links: { next: null } });
       }
       if (path === 'metric-aggregates/') {
         // One bucket per day in the filter range; counts[id] are the daily counts of every week (day 1, day 2, ...).
